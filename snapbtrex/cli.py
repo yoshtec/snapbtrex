@@ -52,7 +52,7 @@ def main(argv=None):
             import re
 
             form = cls.format % "|".join(x for x in cls.mods if x is not None)
-            m = re.match(form, target_str, re.IGNORECASE)
+            m = re.fullmatch(form, target_str, re.IGNORECASE)
             if m:
                 val, mod = m.groups()
                 result = cls.eval(int(val), mod)

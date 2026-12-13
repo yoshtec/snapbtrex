@@ -75,5 +75,36 @@ class TestExitCode(unittest.TestCase):
         cleandir.assert_called_once()
 
 
+class TestUnitArguments(unittest.TestCase):
+    def parse_fails(self, *argv):
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(contextlib.redirect_stderr(io.StringIO()))
+            stack.enter_context(self.assertRaises(SystemExit))
+            cli.main(["--test", "--path", "/snaps", "-S", *argv])
+
+    def test_valid_values(self):
+        for argv in [
+            ["--target-freespace", "1"],
+            ["--target-freespace", "15M"],
+            ["--target-freespace", "2g"],
+            ["--max-age", "20w", "-B", "4"],
+            ["--max-age", "3600", "-B", "4"],
+        ]:
+            with self.subTest(argv=argv):
+                code, err = run(["--path", "/snaps", "-S", *argv])
+                self.assertEqual((code, err), (0, ""))
+
+    def test_invalid_values(self):
+        for argv in [
+            ["--target-freespace", "2x"],
+            ["--target-freespace", "15MB"],
+            ["--target-freespace", "M"],
+            ["--max-age", "5q", "-B", "4"],
+            ["--max-age", "20 w", "-B", "4"],
+        ]:
+            with self.subTest(argv=argv):
+                self.parse_fails(*argv)
+
+
 if __name__ == "__main__":
     unittest.main()
