@@ -110,6 +110,7 @@ With older sudo versions run snapbtrex as root.
 
 """
 
+import calendar
 import itertools
 import math
 import os
@@ -165,20 +166,19 @@ TIME_SCALE = math.ceil(float((2**32) / math.log(2**32)))
 
 
 def timef(x):
-    # make value inverse exponential in the time passed
-    try:
-        v = math.exp(timestamp(x) / TIME_SCALE)
-    except ZeroDivisionError:
-        v = None
-    return v
+    """Value growing exponentially with the snapshot time of x, None if x is
+    not a snapshot name"""
+    ts = timestamp(x)
+    return None if ts is None else math.exp(ts / TIME_SCALE)
 
 
 def timestamp(x):
+    """Seconds since the epoch of snapshot name x (in UTC), None if x is not
+    a snapshot name"""
     try:
-        v = time.mktime(time.strptime(os.path.split(x)[1], DATE_FORMAT))
+        return calendar.timegm(time.strptime(os.path.split(x)[1], DATE_FORMAT))
     except ValueError:
-        v = None
-    return v
+        return None
 
 
 def sorted_age(dirs, max_age):
@@ -348,7 +348,16 @@ class Operations:
     @staticmethod
     def ssh_args(receiver, ssh_port, *remote_cmd):
         """ssh command running remote_cmd on receiver, quoted for its shell"""
-        return ["ssh", "-p", ssh_port, receiver, " ".join(map(shlex.quote, remote_cmd))]
+        # BatchMode: fail instead of waiting for a password (e.g. in cron)
+        return [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-p",
+            ssh_port,
+            receiver,
+            " ".join(map(shlex.quote, remote_cmd)),
+        ]
 
     def sync(self, dir):
         # syncing to be sure the operation is on the disc
