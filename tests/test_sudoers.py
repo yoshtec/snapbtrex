@@ -146,7 +146,12 @@ class TestSudoers(unittest.TestCase):
         for argv in [
             ["btrfs", "receive", "/"],
             ["ln", "-sfn", "/etc/shadow", REMOTE_LINK],
-            ["btrfs", "subvolume", "delete", "/mnt/btrfs/.backup/other/20101201-000000"],
+            [
+                "btrfs",
+                "subvolume",
+                "delete",
+                "/mnt/btrfs/.backup/other/20101201-000000",
+            ],
         ]:
             with self.subTest(argv=argv):
                 self.assertFalse(allowed(remote, argv))

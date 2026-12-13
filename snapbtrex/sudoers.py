@@ -179,9 +179,7 @@ def receiver_rules(pa, user):
         rules.append(
             (
                 "--remote-keep: delete old remote snapshots",
-                rule(
-                    user, BTRFS_CMD, f"subvolume delete {snap_regex(pa.remote_dir)}"
-                ),
+                rule(user, BTRFS_CMD, f"subvolume delete {snap_regex(pa.remote_dir)}"),
             )
         )
     return rules

@@ -1,7 +1,8 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-2-Clause
 
-import sys, time
+import sys
+import time
 from . import sudoers
 from .operations import (
     FakeOperations,
@@ -100,14 +101,6 @@ def main(argv=None):
                 return max(0, time.time() - val)
             else:
                 return max(0, time.time() - val * Age.mods[mod.lower()])
-
-    def parse_ageoffset_to_timestamp(age_str):
-        now = time.time()
-        age = int(age_str)
-        if age > now:
-            raise "Invalid value: %d, expected less than: %d" % (age, now)
-        else:
-            return float(now - age)
 
     parser = argparse.ArgumentParser(
         description="Keep btrfs snapshots for backup, optionally sync to snapshots locally or sends snapshots to "

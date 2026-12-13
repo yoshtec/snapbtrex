@@ -21,8 +21,8 @@ setuptools.setup(
             "snapbtrex=snapbtrex.cli:main",
         ]
     },
-    #packages=setuptools.find_packages(exclude=["tests", "tests.*"]),
-    packages=['snapbtrex'],
+    # packages=setuptools.find_packages(exclude=["tests", "tests.*"]),
+    packages=["snapbtrex"],
     classifiers=[
         "Development Status :: 5 - Production/Stable",
         "Programming Language :: Python :: 3",
