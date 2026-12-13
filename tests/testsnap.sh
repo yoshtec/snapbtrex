@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 #set -x #Echo commands for debugging
+# SPDX-License-Identifier: BSD
 
 LIMG="local.test.img"
 LMNT="btrfs.test.local"

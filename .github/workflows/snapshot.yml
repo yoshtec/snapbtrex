@@ -15,10 +15,10 @@ jobs:
     steps:
       # Checks out a copy of your repository on the ubuntu-latest machine
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pv dependency
-        run: sudo apt-get install pv
+        run: sudo apt-get update && sudo apt-get install -y pv
 
       - name: Setup SSH
         run: |
@@ -31,8 +31,16 @@ jobs:
       - name: Test SSH connection to localhost
         run: ssh -vv -i ~/.ssh/id_rsa -o BatchMode=yes -o StrictHostKeyChecking=no $(whoami)@localhost
 
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
+
       - name: Install local Package
-        run: python3 -m pip install .
+        run: python -m pip install .
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -t . -v
 
       - name: Check if help is displayed
         run: snapbtrex --help
@@ -61,34 +69,31 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.x"
 
-      - name: Install build and test dependencies
-        run: python -m pip install --user --upgrade setuptools wheel pytest pytest-cov
-
-      #- name: Run python tests
-      #  run: python -m pytest
+      - name: Install build dependencies
+        run: python -m pip install --upgrade build
 
       - name: Build
-        run: python setup.py sdist bdist_wheel
+        run: python -m build
 
       - name: Publish package to TestPyPI
-        uses: pypa/gh-action-pypi-publish@master
+        uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          user: __token__
           password: ${{ secrets.TEST_PYPI_API_TOKEN }}
-          repository_url: https://test.pypi.org/legacy/
-          skip_existing: true
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
 
       - name: Test install
-        run: python -m pip install --user --upgrade -i https://test.pypi.org/simple/ snapbtrex
+        run: python -m pip install --upgrade -i https://test.pypi.org/simple/ snapbtrex
 
       - name: Publish package
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
-        uses: pypa/gh-action-pypi-publish@master
+        uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          user: __token__
           password: ${{ secrets.PYPI_API_TOKEN }}
