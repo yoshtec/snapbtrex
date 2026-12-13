@@ -107,7 +107,7 @@ and need sudo >= 1.9.10. Install them with:
   sudo visudo -f /etc/sudoers.d/90_snapbtrsnd   (sending machine)
   sudo visudo -f /etc/sudoers.d/90_snapbtrrcv   (receiving machine)
 --
-For older sudo versions see the homepage.
+With older sudo versions run snapbtrex as root.
 
 """
 

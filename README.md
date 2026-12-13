@@ -130,39 +130,8 @@ host listing `--remote-dir` (via `ssh ... ls`).
 Paths with white space or characters such as `#`, `,`, `:`, `=`, `\`, `*` or quotes are not supported by
 `--sudoers`; use absolute paths.
 
-#### Older sudo versions (before 1.9.10)
-
-Without regular expression support you can only use wildcards. Be aware that a `*` in the arguments matches
-*any* characters including spaces, `/` and `-`, so the rules below allow more than snapbtrex needs (e.g.
-`btrfs subvolume delete` of any subvolume). Use them only if you cannot update sudo.
-
-Receiving machine, file `/etc/sudoers.d/90_snapbtrrcv`:
-
-```sh
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs receive*
-# only with --remote-link (adapt the paths)
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/ln -sfn /path/to/backups/* /path/to/current/current-link
-# only with --remote-keep
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs subvolume delete*
-```
-
-Sending machine, file `/etc/sudoers.d/90_snapbtrsnd`:
-
-```sh
-# --snap
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs subvolume snapshot -r *
-# --snap, --target-freespace
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs filesystem sync *
-# --target-backups, --target-freespace, --sync-keep
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs subvolume delete *
-# --remote-host, --sync-target
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs send *
-# --sync-target
-snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs receive *
-```
-
-On some Linux flavors the btrfs tools are in `/sbin/btrfs` or `/usr/bin/btrfs` instead of `/bin/btrfs`; the
-sudoers files have to reflect that. Use `which btrfs` to find the full path.
+If your sudo is older than 1.9.10, update it or run snapbtrex as root; wildcard rules such as
+`/bin/btrfs subvolume delete *` are not recommended, because `*` also matches spaces and further arguments.
 
 ## Examples
 
