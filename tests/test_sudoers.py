@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-2-Clause
 
 import re
@@ -18,21 +17,21 @@ BIN = {"btrfs": "/usr/bin/btrfs", "ln": "/usr/bin/ln"}
 
 
 def args(**kw):
-    values = dict(
-        path=PATH,
-        snap=SNAP,
-        target_freespace=None,
-        target_backups=3,
-        remote_host="snapbtr@backuphost",
-        remote_dir=REMOTE_DIR,
-        remote_link=REMOTE_LINK,
-        remote_keep=2,
-        sync_dir=SYNC_DIR,
-        sync_keep=2,
-        sudoers_user="snapbtr",
-        dry_run=False,
-        test=False,
-    )
+    values = {
+        "path": PATH,
+        "snap": SNAP,
+        "target_freespace": None,
+        "target_backups": 3,
+        "remote_host": "snapbtr@backuphost",
+        "remote_dir": REMOTE_DIR,
+        "remote_link": REMOTE_LINK,
+        "remote_keep": 2,
+        "sync_dir": SYNC_DIR,
+        "sync_keep": 2,
+        "sudoers_user": "snapbtr",
+        "dry_run": False,
+        "test": False,
+    }
     values.update(kw)
     return types.SimpleNamespace(**values)
 

@@ -29,6 +29,8 @@ VERSION="${VERSION%%-*}"
 MAJOR="${VERSION%%.*}"
 echo "Default kernel version: $VERSION"
 
+# the script in single quotes is expanded inside the container (VERSION, MAJOR via -e)
+# shellcheck disable=SC2016
 container run --rm -c "$CPUS" -m "$MEMORY" \
   -v "$PWD/$OUT:/out" \
   -e VERSION="$VERSION" -e MAJOR="$MAJOR" \

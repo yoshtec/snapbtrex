@@ -28,10 +28,11 @@ def run(argv, keep=(), **failing):
         if name not in keep
     }
     stderr = io.StringIO()
-    with mock.patch.multiple(Operations, **patches):
-        with contextlib.redirect_stderr(stderr):
-            with contextlib.redirect_stdout(io.StringIO()):
-                code = cli.main(argv)
+    with contextlib.ExitStack() as stack:
+        stack.enter_context(mock.patch.multiple(Operations, **patches))
+        stack.enter_context(contextlib.redirect_stderr(stderr))
+        stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+        code = cli.main(argv)
     return code, stderr.getvalue()
 
 

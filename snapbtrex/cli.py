@@ -1,15 +1,16 @@
-# -*- coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-2-Clause
 
 import sys
 import time
+from typing import ClassVar
+
 from . import sudoers
 from .operations import (
-    FakeOperations,
-    Operations,
-    DryOperations,
     DATE_FORMAT,
     DEFAULT_KEEP_BACKUPS,
+    DryOperations,
+    FakeOperations,
+    Operations,
     parse_rate,
 )
 
@@ -22,7 +23,8 @@ def default_trace(fmt, *args, **kwargs):
             print(fmt % kwargs)
         else:
             print(fmt)
-    except (Exception,):
+    except (TypeError, ValueError, KeyError):
+        # fmt is not a format string for these arguments
         print(fmt)
 
 
@@ -43,13 +45,13 @@ def main(argv=None):
 
     class UnitInt(int):
         format = ""
-        mods = {}
+        mods: ClassVar[dict] = {}
 
-        @staticmethod
+        @classmethod
         def parse(cls, target_str):
             import re
 
-            form = cls.format % "|".join(x for x in cls.mods.keys() if x is not None)
+            form = cls.format % "|".join(x for x in cls.mods if x is not None)
             m = re.match(form, target_str, re.IGNORECASE)
             if m:
                 val, mod = m.groups()
@@ -64,18 +66,18 @@ def main(argv=None):
 
         def __new__(cls, value=0):
             if isinstance(value, str):
-                value = UnitInt.parse(cls, value)
+                value = cls.parse(value)
             return value
 
         def __str__(self):
             if isinstance(self.origin, int):
                 return str(self.origin)
             else:
-                return "%s[%s]" % (self.origin, int(self))
+                return f"{self.origin}[{int(self)}]"
 
     class Space(UnitInt):
         format = "([0-9]+)(%s)?"
-        mods = {None: 0, "K": 1, "M": 2, "G": 3, "T": 4}
+        mods: ClassVar[dict] = {None: 0, "K": 1, "M": 2, "G": 3, "T": 4}
 
         @staticmethod
         def eval(val, mod):
@@ -86,7 +88,7 @@ def main(argv=None):
 
     class Age(UnitInt):
         format = "([0-9]+)(%s)?"
-        mods = {
+        mods: ClassVar[dict] = {
             None: 1,
             "s": 1,
             "m": 60,

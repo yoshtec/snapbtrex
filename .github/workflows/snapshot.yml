@@ -29,7 +29,7 @@ jobs:
           sudo chmod -c 0755 ~/
 
       - name: Test SSH connection to localhost
-        run: ssh -vv -i ~/.ssh/id_rsa -o BatchMode=yes -o StrictHostKeyChecking=no $(whoami)@localhost
+        run: ssh -vv -i ~/.ssh/id_rsa -o BatchMode=yes -o StrictHostKeyChecking=no "$(whoami)@localhost"
 
       - name: Setup python
         uses: actions/setup-python@v7

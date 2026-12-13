@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-2-Clause
 
 # Author: Helge Jensen <hej@actua.dk>
@@ -144,7 +143,9 @@ def parse_rate(rate):
     Suffixes k, m, g and t mean *1024, *1024**2, ... (as in pv). 0 means
     no limit.
     """
-    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?)\s*", str(rate), re.I)
+    m = re.fullmatch(
+        r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?)\s*", str(rate), re.IGNORECASE
+    )
     if not m:
         raise ValueError(f"invalid rate limit: {rate!r}")
     value, unit = m.groups()
@@ -227,11 +228,11 @@ def _sorted_value(dirs):
         remain = sorted((v, k) for k, v in candidates.items())
         # Find the "amount of information we loose by deleting the
         # latest of the pair"
-        diffs = list(
+        diffs = [
             (to_tf - frm_tf, frm, to) for ((frm_tf, frm), (to_tf, to)) in poles(remain)
-        )
+        ]
         # Select the least important one
-        mdiff, mfrm, mto = min(diffs)
+        _, _, mto = min(diffs)
 
         del candidates[mto]  # That's not a candidate any longer, it's got to go
         yield mto
@@ -532,13 +533,12 @@ class Operations:
                 last_dirs = dirs
 
             # check at least keep this amount of backups
-            if keep_backups is not None:
-                if dirs_len <= keep_backups:
-                    self.log_local(
-                        f"current amount of backups: {dirs_len} have to keep a minimum of {keep_backups}, "
-                        f"stopping further deletion"
-                    )
-                    break
+            if keep_backups is not None and dirs_len <= keep_backups:
+                self.log_local(
+                    f"current amount of backups: {dirs_len} have to keep a minimum of {keep_backups}, "
+                    f"stopping further deletion"
+                )
+                break
 
             if target_fsp is not None:
                 fsp = self.freespace()

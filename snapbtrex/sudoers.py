@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 # SPDX-License-Identifier: BSD-2-Clause
 """
 Generate sudoers rules for a given snapbtrex invocation.
@@ -223,8 +222,8 @@ def generate(pa, argv, version=None):
     ]
     if version is not None and version < MIN_SUDO_VERSION:
         out.append(
-            "# WARNING: local sudo is %d.%d.%d, these rules will not work here"
-            % version
+            f"# WARNING: local sudo is {'.'.join(map(str, version))}, "
+            "these rules will not work here"
         )
     if user == "root":
         out.append("# NOTE: running as root needs no sudoers rules, use --sudoers-user")
