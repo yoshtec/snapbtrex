@@ -82,10 +82,8 @@ jobs:
         # sudo resets PATH, keep it so snapbtrex from setup-python's install is found
         run: sudo env "PATH=$PATH" ./tests/testsnap.sh
 
-  snapbtrex-build-and-publish:
-    # Name the Job
-    name: Build snapbtrex and publish
-    # Set the type of machine to run on
+  build:
+    name: Build snapbtrex
     runs-on: ubuntu-latest
 
     steps:
@@ -103,18 +101,55 @@ jobs:
       - name: Build
         run: python -m build
 
+      - name: Store the distribution
+        uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+
+  # Publishing uses PyPI Trusted Publishing (OpenID Connect), no API tokens:
+  # https://docs.pypi.org/trusted-publishers/
+  publish-testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/'))
+    needs: [build, unit-tests, snap-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/snapbtrex
+    permissions:
+      id-token: write
+
+    steps:
+      - name: Download the distribution
+        uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
       - name: Publish package to TestPyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
-          password: ${{ secrets.TEST_PYPI_API_TOKEN }}
           repository-url: https://test.pypi.org/legacy/
           skip-existing: true
 
-      - name: Test install
-        run: python -m pip install --upgrade -i https://test.pypi.org/simple/ snapbtrex
+  publish-pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: [build, unit-tests, snap-test]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/snapbtrex
+    permissions:
+      id-token: write
 
-      - name: Publish package
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags')
-        uses: pypa/gh-action-pypi-publish@release/v1
+    steps:
+      - name: Download the distribution
+        uses: actions/download-artifact@v8
         with:
-          password: ${{ secrets.PYPI_API_TOKEN }}
+          name: dist
+          path: dist/
+
+      - name: Publish package to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
