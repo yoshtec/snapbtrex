@@ -62,7 +62,8 @@ jobs:
           snapbtrex --test --path . --verbose --max-age 20y --target-backups 2 -S --keep-backups=3
 
       - name: Run snapshot test
-        run: sudo ./tests/testsnap.sh
+        # sudo resets PATH, keep it so snapbtrex from setup-python's install is found
+        run: sudo env "PATH=$PATH" ./tests/testsnap.sh
 
   snapbtrex-build-and-publish:
     # Name the Job
