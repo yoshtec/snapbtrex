@@ -367,9 +367,25 @@ def main(argv=None):
         operations = Operations(path=pa.path, trace=trace)
 
     # -- Actions --
-    # 1. Snapshot
+    failed = False
+
+    def report_error(log, message):
+        """Log an error, print it to stderr and remember to exit with 1"""
+        nonlocal failed
+        failed = True
+        log(f"ERROR: {message}")
+        # the verbose log already shows it on a terminal, otherwise (no
+        # --verbose, or output redirected to a log file) print it to stderr
+        if trace is not default_trace:
+            print(f"ERROR: {message}", file=sys.stderr)
+
+    # 1. Snapshot, stop on failure so nothing is deleted
     if pa.snap:
-        operations.snap(path=pa.snap)
+        try:
+            operations.snap(path=pa.snap)
+        except RuntimeError as e:
+            report_error(operations.log_local, f"snapshot failed: {e}")
+            return 1
 
     # 2. remote transfer: host and remote dir are needed
     if not (pa.remote_host is None and pa.remote_dir is None):
@@ -389,7 +405,7 @@ def main(argv=None):
                     pa.ssh_port,
                 )
         except RuntimeError as e:
-            operations.log_remote(f"Error while transferring to remote host: {e}")
+            report_error(operations.log_remote, f"transfer to remote host failed: {e}")
 
     # 3. Local sync to another path
     if pa.sync_dir is not None:
@@ -398,7 +414,7 @@ def main(argv=None):
             if pa.sync_keep is not None:
                 operations.sync_cleandir(pa.sync_dir, pa.sync_keep)
         except RuntimeError as e:
-            operations.log_local(f"ERROR while Syncing local: {e}")
+            report_error(operations.log_local, f"local sync failed: {e}")
 
     # 4. Cleanup local
     if pa.target_freespace is not None or pa.target_backups is not None:
@@ -409,8 +425,10 @@ def main(argv=None):
                 )
             operations.cleandir(pa)
         except RuntimeError as e:
-            operations.log_local(f"ERROR while cleaning up: {e}")
+            report_error(operations.log_local, f"cleanup failed: {e}")
     else:
         operations.log_local(
             "no options for cleaning were passed -> keeping all snapshots"
         )
+
+    return 1 if failed else 0

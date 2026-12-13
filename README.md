@@ -182,6 +182,10 @@ sudo snapbtrex --snap /mnt/btrfs/@subvol1/ --path /mnt/btrfs/.mysnapshots/subvol
 
 ### Crontab
 
+If a step fails, snapbtrex prints an `ERROR:` line to stderr and exits with code 1; the other steps still run (a
+failed snapshot stops it right away). Since the examples below only redirect stdout to the log file, cron mails
+the errors to you if mail is set up.
+
 Snapshot and transfer to remote host every day at 4:10 am, keep 52 snapshots on the origin host (keeps all remote
 backups, unless you delete them manually)
 

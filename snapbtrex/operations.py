@@ -525,9 +525,9 @@ class Operations:
             dirs = sorted(self.listdir())
             dirs_len = len(dirs)
             if dirs_len <= 0:
-                raise Exception("No more directories to clean")
+                raise RuntimeError("No more directories to clean")
             elif dirs == last_dirs:
-                raise Exception(f"Could not delete last snapshot: {next_del}")
+                raise RuntimeError(f"Could not delete last snapshot: {next_del}")
             else:
                 last_dirs = dirs
 
