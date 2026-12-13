@@ -1,7 +1,4 @@
 # SPDX-License-Identifier: BSD-2-Clause
+"""Keep btrfs snapshots and transfer them to other hosts or file systems"""
 
-# __init__.py for the package
-
-# Importing submodules
-# from .operations import Operations, FakeOperations, DryOperations
-# from .cli import main
+__version__ = "2.1.0"

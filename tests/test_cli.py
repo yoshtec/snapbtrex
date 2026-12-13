@@ -70,7 +70,7 @@ class TestExitCode(unittest.TestCase):
 
     def test_transfer_fails_cleanup_still_runs(self):
         with mock.patch.object(Operations, "cleandir") as cleandir:
-            code, _ = run(REMOTE + ["-B", "3"], keep=["cleandir"], transfer=True)
+            code, _ = run([*REMOTE, "-B", "3"], keep=["cleandir"], transfer=True)
         self.assertEqual(code, 1)
         cleandir.assert_called_once()
 

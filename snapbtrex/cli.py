@@ -5,8 +5,7 @@ import logging
 import sys
 import time
 
-from . import operations as operations_module
-from . import sudoers
+from . import __version__, operations, sudoers
 from .operations import (
     DATE_FORMAT,
     DEFAULT_KEEP_BACKUPS,
@@ -84,7 +83,7 @@ def build_parser():
         default=None,
         type=parse_size,
         help="Cleanup PATH until at least SIZE is free. SIZE is #bytes, "
-        + "or given with K, M, G or T respectively for kilo, ...",
+        "or given with K, M, G or T respectively for kilo, ...",
     )
 
     target_group.add_argument(
@@ -113,7 +112,7 @@ def build_parser():
         default=None,
         type=parse_age,
         help="Prefer removal of backups older than MAX_AGE. MAX_AGE is #seconds, "
-        + "or given with m (minutes), h (hours), d (days), w (weeks), y (years = 52w + 1d).",
+        "or given with m (minutes), h (hours), d (days), w (weeks), y (years = 52w + 1d).",
     )
 
     target_group.add_argument(
@@ -159,6 +158,10 @@ def build_parser():
 
     parser.add_argument("--verbose", "-v", help="Verbose output", action="store_true")
 
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {__version__}"
+    )
+
     sudoers_group = parser.add_argument_group(
         title="Sudoers",
         description="Print the sudoers rules needed to run the given command line "
@@ -182,8 +185,8 @@ def build_parser():
     transfer_group = parser.add_argument_group(
         title="Transfer",
         description="Transfer snapshots to other hosts via ssh. "
-        + "It is assumed that the user running the script is run can connect to the remote host "
-        + "via keys and without passwords. See --explain or visit the homepage for more info",
+        "It is assumed that the user running the script is run can connect to the remote host "
+        "via keys and without passwords. See --explain or visit the homepage for more info",
     )
 
     transfer_group.add_argument(
@@ -226,8 +229,8 @@ def build_parser():
         default="0",
         type=parse_rate,
         help="Limit the transfer to a maximum of RATE bytes per "
-        + 'second. A suffix of "k", "m", "g", or "t" can be added '
-        + "to denote kilobytes (*1024), megabytes, and so on. 0 means no limit.",
+        'second. A suffix of "k", "m", "g", or "t" can be added '
+        "to denote kilobytes (*1024), megabytes, and so on. 0 means no limit.",
     )
 
     sync_group = parser.add_argument_group(
@@ -267,7 +270,7 @@ def make_operations(pa):
     return Operations(path=pa.path)
 
 
-def run(operations, pa):
+def run(ops, pa):
     """Run the steps selected on the command line, return the exit code.
 
     A failed step is logged and the next steps still run, except for a failed
@@ -278,7 +281,7 @@ def run(operations, pa):
     # 1. Snapshot
     if pa.snap:
         try:
-            operations.snap(path=pa.snap)
+            ops.snap(path=pa.snap)
         except RuntimeError as e:
             log.error("snapshot failed: %s", e)
             return 1
@@ -286,7 +289,7 @@ def run(operations, pa):
     # 2. remote transfer: host and remote dir are needed
     if pa.remote_host is not None:
         try:
-            operations.transfer(
+            ops.transfer(
                 pa.remote_host,
                 pa.remote_dir,
                 pa.remote_link,
@@ -294,7 +297,7 @@ def run(operations, pa):
                 pa.rate_limit,
             )
             if pa.remote_keep is not None:
-                operations.remotecleandir(
+                ops.remotecleandir(
                     pa.remote_host,
                     pa.remote_dir,
                     pa.remote_keep,
@@ -307,9 +310,9 @@ def run(operations, pa):
     # 3. Local sync to another path
     if pa.sync_dir is not None:
         try:
-            operations.sync_local(pa.sync_dir)
+            ops.sync_local(pa.sync_dir)
             if pa.sync_keep is not None:
-                operations.sync_cleandir(pa.sync_dir, pa.sync_keep)
+                ops.sync_cleandir(pa.sync_dir, pa.sync_keep)
         except RuntimeError as e:
             log.error("local sync failed: %s", e)
             failed = True
@@ -318,17 +321,15 @@ def run(operations, pa):
     if pa.target_freespace is not None or pa.target_backups is not None:
         try:
             if pa.keep_backups == DEFAULT_KEEP_BACKUPS:
-                operations.log_local(
+                ops.log_local(
                     f"using default value for --keep-backups: {DEFAULT_KEEP_BACKUPS}"
                 )
-            operations.cleandir(pa)
+            ops.cleandir(pa)
         except RuntimeError as e:
             log.error("cleanup failed: %s", e)
             failed = True
     else:
-        operations.log_local(
-            "no options for cleaning were passed -> keeping all snapshots"
-        )
+        ops.log_local("no options for cleaning were passed -> keeping all snapshots")
 
     return 1 if failed else 0
 
@@ -348,7 +349,7 @@ def main(argv=None):
     setup_logging(pa.verbose)
 
     if pa.explain:
-        sys.stdout.write(operations_module.__doc__)
+        sys.stdout.write(operations.__doc__)
         return 0
 
     if pa.path is None:

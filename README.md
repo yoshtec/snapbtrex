@@ -34,6 +34,8 @@ or set a maximum age for your snapshots with the `--max-age` parameter.
 pip install snapbtrex
 ```
 
+snapbtrex needs Python 3.10 or newer and the btrfs tools (`btrfs-progs`).
+
 ## Transferring Snapshots to Remote Host
 
 snapbtrex uses the btrfs send and receive commands to transfer snapshots from a sending host to a receiving host via

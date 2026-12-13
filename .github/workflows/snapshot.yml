@@ -7,6 +7,26 @@ permissions:
   contents: read
 
 jobs:
+  unit-tests:
+    name: Unit tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # oldest supported version and the latest
+        python: ["3.10", "3.x"]
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -t . -v
+
   # Set the job key. The key is displayed as the job name
   # when a job name is not provided
   snap-test:

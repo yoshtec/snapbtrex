@@ -111,6 +111,7 @@ With older sudo versions run snapbtrex as root.
 """
 
 import calendar
+import contextlib
 import itertools
 import logging
 import math
@@ -301,10 +302,8 @@ class Operations:
             finally:
                 # closing makes a still running sender stop with EPIPE
                 sender.stdout.close()
-                try:
+                with contextlib.suppress(BrokenPipeError):
                     receiver.stdin.close()
-                except BrokenPipeError:
-                    pass
             send_code = sender.wait()
             receive_code = receiver.wait()
             elapsed = time.monotonic() - start
@@ -334,7 +333,7 @@ class Operations:
             "-p",
             ssh_port,
             receiver,
-            " ".join(map(shlex.quote, remote_cmd)),
+            shlex.join(remote_cmd),
         ]
 
     def sync(self, dir):
