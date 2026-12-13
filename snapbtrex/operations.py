@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-#
+# SPDX-License-Identifier: BSD
+
 # Author: Helge Jensen <hej@actua.dk>
 # Author: Jonas von Malottki (yt) <yoshtec@gmx.net>
 #
@@ -96,41 +97,17 @@ transfer with backups with ssh
   ssh-copy-id snapbtr@123.45.56.78
 --
 
-3. create a sudoers file at the receiving machine
-File: /etc/sudoers.d/90_snapbtrrcv
+3. create sudoers files on the sending and the receiving machine
 
-Precaution: depending on your distribution the path for btrfs tools might differ!
-
-Minimum content is this for receiving snapshots on a remote system:
+Append --sudoers (and --sudoers-user snapbtr) to the snapbtrex command
+line you want to run: snapbtrex prints the matching sudoers rules for
+both machines and executes nothing. The rules use regular expressions
+and need sudo >= 1.9.10. Install them with:
 --
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs receive*
+  sudo visudo -f /etc/sudoers.d/90_snapbtrsnd   (sending machine)
+  sudo visudo -f /etc/sudoers.d/90_snapbtrrcv   (receiving machine)
 --
-
-If you want to link the latest transferred item remotely to path then you'll
-need another line (adopt path to your specific path):
-
---
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/ln -sfn /path/to/backups/* /path/to/current/current-link
---
-
-If you need remote pruning then add this (you can also add the path for more secure setup):
---
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs subvolume delete*
---
-
-
-4. Create a sudoers include file on the sending machine
-
-File: /etc/sudoers.d/90_snapbtrsnd
-
-Precaution: depending on your distribution the path for btrfs tools might differ!
-
-Contents:
---
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs send*
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs filesystem sync*
-  snapbtr ALL=(root:nobody) NOPASSWD:NOEXEC: /bin/btrfs subvolume*
---
+For older sudo versions see the homepage.
 
 """
 
@@ -534,9 +511,7 @@ class Operations:
             dirs_len = len(dirs)
             if dirs_len <= remote_keep or remote_keep <= 0:
                 self.log_remote(
-                    "No remote directories to clean, currently %s remote backups, should keep %s".format(
-                        dirs_len, remote_keep
-                    )
+                    f"No remote directories to clean, currently {dirs_len} remote backups, should keep {remote_keep}"
                 )
             else:
                 delete_dirs = sorted_value(dirs)

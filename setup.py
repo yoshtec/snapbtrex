@@ -40,5 +40,5 @@ setuptools.setup(
         "transferring-snapshots",
         "btrfs send-receive",
     ],
-    python_requires=">=3.5",
+    python_requires=">=3.7",
 )

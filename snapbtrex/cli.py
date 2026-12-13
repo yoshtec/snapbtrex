@@ -1,4 +1,8 @@
+# -*- coding: utf-8 -*-
+# SPDX-License-Identifier: BSD
+
 import sys, time
+from . import sudoers
 from .operations import (
     FakeOperations,
     Operations,
@@ -29,8 +33,11 @@ def null_trace(fmt, *args, **kwargs):
     pass
 
 
-def main(argv):
+def main(argv=None):
     import argparse
+
+    if argv is None:
+        argv = sys.argv[1:]
 
     class UnitInt(int):
         format = ""
@@ -203,6 +210,26 @@ def main(argv):
 
     parser.add_argument("--verbose", "-v", help="Verbose output", action="store_true")
 
+    sudoers_group = parser.add_argument_group(
+        title="Sudoers",
+        description="Print the sudoers rules needed to run the given command line "
+        "as an unprivileged user (sudo >= 1.9.10), then stop without executing anything.",
+    )
+
+    sudoers_group.add_argument(
+        "--sudoers",
+        help="Print sudoers rules for the sending (and receiving) host and stop",
+        action="store_true",
+    )
+
+    sudoers_group.add_argument(
+        "--sudoers-user",
+        metavar="USER",
+        dest="sudoers_user",
+        help="User the rules are for (default: current user; "
+        "on the receiving host the user of --remote-host USER@HOST, if given)",
+    )
+
     transfer_group = parser.add_argument_group(
         title="Transfer",
         description="Transfer snapshots to other hosts via ssh. "
@@ -274,11 +301,11 @@ def main(argv):
     )
 
     # safety net if no arguments are given call for usage
-    if len(sys.argv[1:]) == 0:
+    if len(argv) == 0:
         parser.print_usage()
         return 0
 
-    pa = parser.parse_args()
+    pa = parser.parse_args(argv)
 
     if pa.verbose:
         if sys.stdout.isatty():
@@ -290,13 +317,27 @@ def main(argv):
         trace = null_trace
 
     if pa.explain:
-        sys.stdout.write(__doc__)
+        from . import operations
+
+        sys.stdout.write(operations.__doc__)
         return 0
 
     if pa.path is None:
         print("Path is missing")
         parser.print_help()
         return 1
+
+    if (pa.remote_host is None) != (pa.remote_dir is None):
+        print("--remote-host and --remote-dir have to be given together")
+        return 1
+
+    if pa.sudoers:
+        try:
+            sys.stdout.write(sudoers.generate(pa, argv, sudoers.sudo_version()))
+        except ValueError as e:
+            print(f"Error: {e}")
+            return 1
+        return 0
 
     # test if pv is installed for needed actions
     if (
