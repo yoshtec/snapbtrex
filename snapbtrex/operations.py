@@ -115,7 +115,11 @@ import itertools
 import math
 import os
 import os.path
+import re
+import shlex
+import subprocess
 import sys
+import tempfile
 import time
 
 DATE_FORMAT = "%Y%m%d-%H%M%S"  # date format used for directories to clean
@@ -127,6 +131,33 @@ LOG_REMOTE = "Remote > "
 LOG_EXEC = "EXEC  >-> "
 LOG_STDERR = "STDERR > "
 LOG_OUTPUT = "OUTPUT > "
+
+# bytes copied at once between btrfs send and btrfs receive
+PIPE_CHUNK = 1024 * 1024
+
+_RATE_UNITS = {"": 0, "k": 1, "m": 2, "g": 3, "t": 4}
+
+
+def parse_rate(rate):
+    """Parse a rate limit like '0', '500k' or '10M' to bytes per second.
+
+    Suffixes k, m, g and t mean *1024, *1024**2, ... (as in pv). 0 means
+    no limit.
+    """
+    m = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?)\s*", str(rate), re.I)
+    if not m:
+        raise ValueError(f"invalid rate limit: {rate!r}")
+    value, unit = m.groups()
+    return int(float(value) * 1024 ** _RATE_UNITS[unit.lower()])
+
+
+def format_bytes(n):
+    """Format a number of bytes for humans, e.g. 1.5MiB"""
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+
 
 # find TIME_SCALE: t < 2**32 => e**(t/c) < 2**32
 TIME_SCALE = math.ceil(float((2**32) / math.log(2**32)))
@@ -215,8 +246,6 @@ class Operations:
         self.path = path
 
     def check_call(self, args, shell=False, dry_safe=False):
-        import subprocess
-
         cmd_str = " ".join(args)
         self.trace(LOG_EXEC + cmd_str)
         p = subprocess.Popen(
@@ -235,6 +264,90 @@ class Operations:
         if p.returncode != 0:
             raise RuntimeError(f"failed {cmd_str}")
         return stdout  # return the content
+
+    def _trace_output(self, prefix, file):
+        file.seek(0)
+        text = file.read().decode(encoding=sys.stderr.encoding, errors="ignore")
+        if text:
+            self.trace(prefix + text)
+
+    def pipe(self, send_args, receive_args, rate_limit=0):
+        """Run send_args | receive_args, e.g. btrfs send | btrfs receive.
+
+        The data is copied in Python, limited to rate_limit bytes per second
+        if it is not 0. Fails if either side fails.
+        """
+        cmd_str = f"{' '.join(send_args)} | {' '.join(receive_args)}"
+        self.trace(LOG_EXEC + cmd_str)
+
+        rate = parse_rate(rate_limit)
+        # read less at once when limiting, to keep the rate smooth
+        chunk = min(PIPE_CHUNK, max(4096, rate // 10)) if rate else PIPE_CHUNK
+
+        # output goes to files: pipes could fill up and block both processes
+        with tempfile.TemporaryFile() as send_err, tempfile.TemporaryFile() as recv_out:
+            try:
+                receiver = subprocess.Popen(
+                    receive_args,
+                    stdin=subprocess.PIPE,
+                    stdout=recv_out,
+                    stderr=recv_out,
+                )
+            except OSError as e:
+                raise RuntimeError(f"failed {cmd_str}: {e}") from e
+            try:
+                sender = subprocess.Popen(
+                    send_args, stdout=subprocess.PIPE, stderr=send_err
+                )
+            except OSError as e:
+                receiver.stdin.close()
+                receiver.wait()
+                raise RuntimeError(f"failed {cmd_str}: {e}") from e
+
+            total = 0
+            start = time.monotonic()
+            try:
+                while True:
+                    data = sender.stdout.read1(chunk)
+                    if not data:
+                        break
+                    receiver.stdin.write(data)
+                    total += len(data)
+                    if rate:
+                        ahead = total / rate - (time.monotonic() - start)
+                        if ahead > 0:
+                            time.sleep(ahead)
+            except BrokenPipeError:
+                pass  # receiver stopped, its exit code tells why
+            finally:
+                # closing makes a still running sender stop with EPIPE
+                sender.stdout.close()
+                try:
+                    receiver.stdin.close()
+                except BrokenPipeError:
+                    pass
+            send_code = sender.wait()
+            receive_code = receiver.wait()
+            elapsed = time.monotonic() - start
+
+            self._trace_output(LOG_STDERR, send_err)
+            self._trace_output(LOG_OUTPUT, recv_out)
+
+        self.trace(
+            f"{LOG_EXEC}transferred {format_bytes(total)} in {elapsed:.1f}s "
+            f"({format_bytes(total / elapsed if elapsed else 0)}/s)"
+        )
+        if send_code != 0 or receive_code != 0:
+            raise RuntimeError(
+                f"failed {cmd_str}: send exit code {send_code}, "
+                f"receive exit code {receive_code}"
+            )
+        return total
+
+    @staticmethod
+    def ssh_args(receiver, ssh_port, *remote_cmd):
+        """ssh command running remote_cmd on receiver, quoted for its shell"""
+        return ["ssh", "-p", ssh_port, receiver, " ".join(map(shlex.quote, remote_cmd))]
 
     def sync(self, dir):
         # syncing to be sure the operation is on the disc
@@ -270,7 +383,7 @@ class Operations:
         self.trace(
             f"{LOG_REMOTE} list remote files host={receiver}, dir={receiver_path}"
         )
-        args = ["ssh", "-p", ssh_port, receiver, f"ls -1 {receiver_path}"]
+        args = self.ssh_args(receiver, ssh_port, "ls", "-1", receiver_path)
         return [
             d for d in self.check_call(args, dry_safe=True).splitlines() if timef(d)
         ]
@@ -303,13 +416,13 @@ class Operations:
         self.log_remote(
             f"send single snapshot={snap} from path={self.path} to host={receiver} path={receiver_path}"
         )
-        args = [
-            f"sudo btrfs send {os.path.join(self.path, snap)}"
-            f" | pv -brtfL {rate_limit} | "
-            f"ssh -p {ssh_port} {receiver} 'sudo btrfs receive {receiver_path} '"
-        ]
-        # TODO: breakup the pipe stuff and do it without shell=True, currently it has problems with pipes :(
-        self.check_call(args, shell=True)
+        self.pipe(
+            ["sudo", "btrfs", "send", os.path.join(self.path, snap)],
+            self.ssh_args(
+                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
+            ),
+            rate_limit,
+        )
 
     def send_withparent(
         self, parent_snap, snap, receiver, receiver_path, ssh_port, rate_limit
@@ -318,60 +431,76 @@ class Operations:
             f"send snapshot={snap} from path={self.path} with parent={parent_snap}"
             f"to host={receiver} path={receiver_path}"
         )
-        args = [
-            f"sudo btrfs send -p {os.path.join(self.path, parent_snap)} {os.path.join(self.path, snap)}"
-            f" | pv -brtfL {rate_limit} | "
-            f"ssh -p {ssh_port} {receiver} 'sudo btrfs receive {receiver_path} '"
-        ]
-        self.check_call(args, shell=True)
+        self.pipe(
+            [
+                "sudo",
+                "btrfs",
+                "send",
+                "-p",
+                os.path.join(self.path, parent_snap),
+                os.path.join(self.path, snap),
+            ],
+            self.ssh_args(
+                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
+            ),
+            rate_limit,
+        )
         self.log_remote("finished sending snapshot")
 
     def link_current(self, receiver, receiver_path, snap, link_target, ssh_port):
         self.log_remote(
             f"linking current snapshot host={receiver} path={receiver_path} snap={snap} link={link_target}"
         )
-        args = [
-            "ssh",
-            "-p",
-            ssh_port,
+        args = self.ssh_args(
             receiver,
-            f"sudo ln -sfn '{os.path.join(receiver_path, snap)}' {link_target}",
-        ]
+            ssh_port,
+            "sudo",
+            "ln",
+            "-sfn",
+            os.path.join(receiver_path, snap),
+            link_target,
+        )
         self.check_call(args)
 
     def remote_unsnap(self, receiver, receiver_path, dir, ssh_port):
         self.log_remote(
             f"delete snapshot {dir} from host={receiver} path={receiver_path}"
         )
-        args = [
-            "ssh",
-            "-p",
-            ssh_port,
+        args = self.ssh_args(
             receiver,
-            f"sudo btrfs subvolume delete '{os.path.join(receiver_path, dir)}'",
-        ]
+            ssh_port,
+            "sudo",
+            "btrfs",
+            "subvolume",
+            "delete",
+            os.path.join(receiver_path, dir),
+        )
         self.check_call(args)
         self.trace(LOG_REMOTE + "deleted")
 
     def sync_single(self, snap, target):
         self.log_local(f"sync single snapshot={snap} to={target}")
-        args = [
-            f"sudo btrfs send {os.path.join(self.path, snap)}"
-            f" | pv -brtf | "
-            f"sudo btrfs receive {target}"
-        ]
-        self.check_call(args, shell=True)
+        self.pipe(
+            ["sudo", "btrfs", "send", os.path.join(self.path, snap)],
+            ["sudo", "btrfs", "receive", target],
+        )
 
     def sync_withparent(self, parent_snap, snap, target_path):
         self.log_local(
             f"send snapshot={snap} from={self.path} with parent={parent_snap} to path={target_path}"
         )
-        args = [
-            f"sudo btrfs send -v -p {os.path.join(self.path, parent_snap)} {os.path.join(self.path, snap)}"
-            " | pv -brtf | "
-            f"sudo btrfs receive -v {target_path}"
-        ]
-        self.check_call(args, shell=True)
+        self.pipe(
+            [
+                "sudo",
+                "btrfs",
+                "send",
+                "-v",
+                "-p",
+                os.path.join(self.path, parent_snap),
+                os.path.join(self.path, snap),
+            ],
+            ["sudo", "btrfs", "receive", "-v", target_path],
+        )
 
     def cleandir(self, targets):
         """Perform actual cleanup of using 'operations' until 'targets' are met"""
@@ -601,6 +730,10 @@ class DryOperations(Operations):
             return Operations.check_call(self, args, shell, dry_safe)
         else:
             self.trace(LOG_EXEC + cmd_str)
+
+    def pipe(self, send_args, receive_args, rate_limit=0):
+        parse_rate(rate_limit)
+        self.trace(f"{LOG_EXEC}{' '.join(send_args)} | {' '.join(receive_args)}")
 
     # added to simulate also the deletion of snapshots
     def listdir(self):

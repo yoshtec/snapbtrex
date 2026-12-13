@@ -24,7 +24,7 @@ container run --rm -k "$KERNEL" --cap-add ALL \
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends \
-      btrfs-progs pv python3 python3-pip sudo >/dev/null
+      btrfs-progs python3 python3-pip sudo >/dev/null
 
     cp -r /src /work
     cd /work

@@ -10,6 +10,7 @@ from .operations import (
     DryOperations,
     DATE_FORMAT,
     DEFAULT_KEEP_BACKUPS,
+    parse_rate,
 )
 
 
@@ -268,9 +269,10 @@ def main(argv=None):
         metavar="RATE",
         dest="rate_limit",
         default="0",
+        type=parse_rate,
         help="Limit the transfer to a maximum of RATE bytes per "
         + 'second. A suffix of "k", "m", "g", or "t" can be added '
-        + "to denote kilobytes (*1024), megabytes, and so on.",
+        + "to denote kilobytes (*1024), megabytes, and so on. 0 means no limit.",
     )
 
     sync_group = parser.add_argument_group(
@@ -331,19 +333,6 @@ def main(argv=None):
             print(f"Error: {e}")
             return 1
         return 0
-
-    # test if pv is installed for needed actions
-    if (
-        not (pa.remote_host is None and pa.remote_dir is None)
-        or pa.sync_dir is not None
-    ):
-        import shutil
-
-        pv = shutil.which("pv")
-        if pv is None:
-            print("Error: Missing dependency 'pv' for transfer of snapshots")
-            print("install e.g. via 'apt install pv'")
-            return 1
 
     if pa.test:
         trace("## TEST ##")

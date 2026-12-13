@@ -34,12 +34,12 @@ or set a maximum age for your snapshots with the `--max-age` parameter.
 pip install snapbtrex
 ```
 
-Transferring snapshots (`--remote-host`, `--sync-target`) additionally needs `pv`, e.g. `apt install pv`.
-
 ## Transferring Snapshots to Remote Host
 
 snapbtrex uses the btrfs send and receive commands to transfer snapshots from a sending host to a receiving host via
 ssh. Using `--ssh-port`, you can specify the port on which such ssh connections will be attempted.
+With `--rate-limit` you can limit the transfer to a number of bytes per second, e.g. `--rate-limit 10m` for
+10 MiB/s (suffixes `k`, `m`, `g`, `t`).
 
 Both hosts have to be prepared as in the setup instructions if you want to call the script via cronjob. You can always
 call snapbtrex as standalone script if you have appropriate rights.

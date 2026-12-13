@@ -20,9 +20,6 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v7
 
-      - name: Install pv dependency
-        run: sudo apt-get update && sudo apt-get install -y pv
-
       - name: Setup SSH
         run: |
           ssh-keygen -t rsa -b 4096 -N '' -f ~/.ssh/id_rsa

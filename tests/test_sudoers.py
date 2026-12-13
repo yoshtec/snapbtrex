@@ -50,19 +50,16 @@ class Recorder(FakeOperations):
         self.commands = []
 
     def check_call(self, args, shell=False, dry_safe=False):
-        if args[0] == "ssh":
-            self._record("remote", shlex.split(args[-1]))
-        elif shell:
-            for part in args[0].split("|"):
-                argv = shlex.split(part)
-                if argv[0] == "ssh":
-                    self._record("remote", shlex.split(argv[-1]))
-                else:
-                    self._record("local", argv)
-        else:
-            self._record("local", args)
+        self._record(args)
 
-    def _record(self, host, argv):
+    def pipe(self, send_args, receive_args, rate_limit=0):
+        self._record(send_args)
+        self._record(receive_args)
+
+    def _record(self, argv):
+        host = "local"
+        if argv[0] == "ssh":
+            host, argv = "remote", shlex.split(argv[-1])
         if argv and argv[0] == "sudo":
             self.commands.append((host, argv[1:]))
 
