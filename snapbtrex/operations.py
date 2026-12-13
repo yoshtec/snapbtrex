@@ -112,15 +112,18 @@ With older sudo versions run snapbtrex as root.
 
 import calendar
 import itertools
+import logging
 import math
 import os
 import os.path
-import re
 import shlex
 import subprocess
-import sys
 import tempfile
 import time
+
+from .units import format_bytes, parse_rate
+
+log = logging.getLogger("snapbtrex")
 
 DATE_FORMAT = "%Y%m%d-%H%M%S"  # date format used for directories to clean
 
@@ -134,32 +137,6 @@ LOG_OUTPUT = "OUTPUT > "
 
 # bytes copied at once between btrfs send and btrfs receive
 PIPE_CHUNK = 1024 * 1024
-
-_RATE_UNITS = {"": 0, "k": 1, "m": 2, "g": 3, "t": 4}
-
-
-def parse_rate(rate):
-    """Parse a rate limit like '0', '500k' or '10M' to bytes per second.
-
-    Suffixes k, m, g and t mean *1024, *1024**2, ... (as in pv). 0 means
-    no limit.
-    """
-    m = re.fullmatch(
-        r"\s*([0-9]+(?:\.[0-9]+)?)\s*([kmgt]?)\s*", str(rate), re.IGNORECASE
-    )
-    if not m:
-        raise ValueError(f"invalid rate limit: {rate!r}")
-    value, unit = m.groups()
-    return int(float(value) * 1024 ** _RATE_UNITS[unit.lower()])
-
-
-def format_bytes(n):
-    """Format a number of bytes for humans, e.g. 1.5MiB"""
-    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
-        if n < 1024 or unit == "TiB":
-            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
-        n /= 1024
-
 
 # find TIME_SCALE: t < 2**32 => e**(t/c) < 2**32
 TIME_SCALE = math.ceil(float((2**32) / math.log(2**32)))
@@ -242,35 +219,36 @@ def _sorted_value(dirs):
 
 
 class Operations:
-    def __init__(self, path, trace=None):
-        self.tracef = trace
+    def __init__(self, path):
         self.path = path
 
-    def check_call(self, args, shell=False, dry_safe=False):
+    def check_call(self, args, dry_safe=False):
+        """Run args, log its output and return stdout; fail on exit code != 0.
+
+        dry_safe marks commands that only read and run in dry-run mode too.
+        """
         cmd_str = " ".join(args)
-        self.trace(LOG_EXEC + cmd_str)
-        p = subprocess.Popen(
-            args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, shell=shell
-        )
-        stdout, stderr = p.communicate()
-
-        if stderr:
-            stderr = stderr.decode(encoding=sys.stderr.encoding, errors="ignore")
-            self.trace(LOG_STDERR + stderr)
-
-        if stdout:
-            stdout = stdout.decode(encoding=sys.stdout.encoding, errors="ignore")
-            self.trace(LOG_OUTPUT + stdout)
-
+        log.info(LOG_EXEC + cmd_str)
+        try:
+            p = subprocess.run(
+                args, check=False, capture_output=True, text=True, errors="replace"
+            )
+        except OSError as e:
+            raise RuntimeError(f"failed {cmd_str}: {e}") from e
+        if p.stderr:
+            log.info(LOG_STDERR + p.stderr)
+        if p.stdout:
+            log.info(LOG_OUTPUT + p.stdout)
         if p.returncode != 0:
             raise RuntimeError(f"failed {cmd_str}")
-        return stdout  # return the content
+        return p.stdout
 
-    def _trace_output(self, prefix, file):
+    @staticmethod
+    def _log_output(prefix, file):
         file.seek(0)
-        text = file.read().decode(encoding=sys.stderr.encoding, errors="ignore")
+        text = file.read().decode(errors="replace")
         if text:
-            self.trace(prefix + text)
+            log.info(prefix + text)
 
     def pipe(self, send_args, receive_args, rate_limit=0):
         """Run send_args | receive_args, e.g. btrfs send | btrfs receive.
@@ -279,7 +257,7 @@ class Operations:
         if it is not 0. Fails if either side fails.
         """
         cmd_str = f"{' '.join(send_args)} | {' '.join(receive_args)}"
-        self.trace(LOG_EXEC + cmd_str)
+        log.info(LOG_EXEC + cmd_str)
 
         rate = parse_rate(rate_limit)
         # read less at once when limiting, to keep the rate smooth
@@ -331,10 +309,10 @@ class Operations:
             receive_code = receiver.wait()
             elapsed = time.monotonic() - start
 
-            self._trace_output(LOG_STDERR, send_err)
-            self._trace_output(LOG_OUTPUT, recv_out)
+            self._log_output(LOG_STDERR, send_err)
+            self._log_output(LOG_OUTPUT, recv_out)
 
-        self.trace(
+        log.info(
             f"{LOG_EXEC}transferred {format_bytes(total)} in {elapsed:.1f}s "
             f"({format_bytes(total / elapsed if elapsed else 0)}/s)"
         )
@@ -361,25 +339,25 @@ class Operations:
 
     def sync(self, dir):
         # syncing to be sure the operation is on the disc
-        self.trace(f"{LOG_LOCAL} sync filesystem {dir}")
+        log.info(f"{LOG_LOCAL} sync filesystem {dir}")
         args = ["sudo", "btrfs", "filesystem", "sync", dir]
         self.check_call(args)
-        self.trace(f"{LOG_LOCAL} done sync filesystem {dir}")
+        log.info(f"{LOG_LOCAL} done sync filesystem {dir}")
 
     def unsnap(self, dir):
         self.unsnapx(os.path.join(self.path, dir))
 
     def unsnapx(self, dir):
-        self.trace(f"{LOG_LOCAL} remove snapshot {dir}")
+        log.info(f"{LOG_LOCAL} remove snapshot {dir}")
         args = ["sudo", "btrfs", "subvolume", "delete", dir]
         self.check_call(args)
-        self.trace(f"{LOG_LOCAL} done remove snapshot {dir}")
+        log.info(f"{LOG_LOCAL} done remove snapshot {dir}")
 
     def freespace(self):
         # sync filesystem before assessing the free space
         self.sync(self.path)
         st = os.statvfs(self.path)
-        self.trace(f"{LOG_LOCAL} filesystem info: {st}")
+        log.info(f"{LOG_LOCAL} filesystem info: {st}")
         # https://www.spinics.net/lists/linux-btrfs/msg103660.html
         return st.f_bavail * st.f_bsize
 
@@ -390,9 +368,7 @@ class Operations:
         return [d for d in os.listdir(target_path) if timef(d)]
 
     def listremote_dir(self, receiver, receiver_path, ssh_port):
-        self.trace(
-            f"{LOG_REMOTE} list remote files host={receiver}, dir={receiver_path}"
-        )
+        log.info(f"{LOG_REMOTE} list remote files host={receiver}, dir={receiver_path}")
         args = self.ssh_args(receiver, ssh_port, "ls", "-1", receiver_path)
         return [
             d for d in self.check_call(args, dry_safe=True).splitlines() if timef(d)
@@ -401,26 +377,24 @@ class Operations:
     def snap(self, path):
         # yt: changed to readonly snapshots
         newdir = os.path.join(self.path, self.datestamp())
-        self.trace(f"{LOG_LOCAL} snapshotting path={path} to newdir={newdir}")
+        log.info(f"{LOG_LOCAL} snapshotting path={path} to newdir={newdir}")
         args = ["sudo", "btrfs", "subvolume", "snapshot", "-r", path, newdir]
         self.check_call(args)
         self.sync(self.path)  # yt: make sure the new snap is on the disk
-        self.trace(LOG_LOCAL + "done snapshotting")
+        log.info(LOG_LOCAL + "done snapshotting")
         return newdir  # yt: return the latest snapshot
 
     @staticmethod
     def datestamp(secs=None):
         return time.strftime(DATE_FORMAT, time.gmtime(secs))
 
-    def trace(self, *args, **kwargs):
-        if self.tracef:
-            self.tracef(*args, **kwargs)
+    @staticmethod
+    def log_local(message: str):
+        log.info(LOG_LOCAL + message)
 
-    def log_local(self, message: str):
-        self.trace(LOG_LOCAL + message)
-
-    def log_remote(self, message: str):
-        self.trace(LOG_REMOTE + message)
+    @staticmethod
+    def log_remote(message: str):
+        log.info(LOG_REMOTE + message)
 
     def send_single(self, snap, receiver, receiver_path, ssh_port, rate_limit):
         self.log_remote(
@@ -486,7 +460,7 @@ class Operations:
             os.path.join(receiver_path, dir),
         )
         self.check_call(args)
-        self.trace(LOG_REMOTE + "deleted")
+        log.info(LOG_REMOTE + "deleted")
 
     def sync_single(self, snap, target):
         self.log_local(f"sync single snapshot={snap} to={target}")
@@ -583,15 +557,18 @@ class Operations:
                 break
 
             next_del = None
-            if max_age is not None:
-                next_del = first(sorted_age(dirs, max_age))
-            # remove the latest first only if the keep_latest is 'True'
-            if keep_latest is not None and keep_latest:
+            if keep_latest:
+                # keep only the latest: delete the oldest snapshot first
                 next_del = first(dirs)
+            elif max_age is not None:
+                oldest = time.time() - max_age
+                next_del = first(sorted_age(dirs, oldest))
+                if next_del is not None:
+                    self.log_local(
+                        f"deleting backups older than '{self.datestamp(oldest)}'"
+                    )
             if next_del is None:
                 next_del = first(sorted_value(dirs))
-            else:
-                self.log_local(f"will delete backup: '{self.datestamp(max_age)}'")
             if next_del is None:
                 self.log_local("No more backups left")
                 break
@@ -728,21 +705,21 @@ class DryOperations(Operations):
     DryOperations is a subclass of Operations that simulates operations without making changes
     """
 
-    def __init__(self, path, trace=None):
-        Operations.__init__(self, path=path, trace=trace)
+    def __init__(self, path):
+        super().__init__(path=path)
         self.dirs = None
 
-    def check_call(self, args, shell=False, dry_safe=False):
+    def check_call(self, args, dry_safe=False):
         cmd_str = " ".join(args)
         if dry_safe:
-            self.trace(LOG_EXEC + "executing dry-safe command: " + cmd_str)
-            return Operations.check_call(self, args, shell, dry_safe)
-        else:
-            self.trace(LOG_EXEC + cmd_str)
+            log.info(LOG_EXEC + "executing dry-safe command: " + cmd_str)
+            return super().check_call(args, dry_safe)
+        log.info(LOG_EXEC + cmd_str)
+        return ""
 
     def pipe(self, send_args, receive_args, rate_limit=0):
         parse_rate(rate_limit)
-        self.trace(f"{LOG_EXEC}{' '.join(send_args)} | {' '.join(receive_args)}")
+        log.info(f"{LOG_EXEC}{' '.join(send_args)} | {' '.join(receive_args)}")
 
     # added to simulate also the deletion of snapshots
     def listdir(self):
@@ -756,8 +733,8 @@ class DryOperations(Operations):
 
 
 class FakeOperations(DryOperations):
-    def __init__(self, path, trace=None, dirs=None, space=None, snap_space=None):
-        Operations.__init__(self, path=path, trace=trace)
+    def __init__(self, path, dirs=None, space=None, snap_space=None):
+        super().__init__(path=path)
         if dirs is None:
             dirs = {}
         if space is None:
@@ -779,12 +756,12 @@ class FakeOperations(DryOperations):
         del self.dirs[dir]
 
     def listdir(self):
-        self.trace(f"listdir() = {self.dirs.keys()}")
+        log.info(f"listdir() = {self.dirs.keys()}")
         return self.dirs.keys()
 
     def listdir_path(self, target_path):
         dirs = ["20101201-030000", "20101201-040000", "20101201-050000"]
-        self.trace(f"listdir_path() values={dirs}")
+        log.info(f"listdir_path() values={dirs}")
         return dirs
 
     def listremote_dir(self, receiver, receiver_path, ssh_port):
@@ -794,9 +771,9 @@ class FakeOperations(DryOperations):
             "20101201-050000",
             "20101201-070000",
         ]
-        self.trace(f"listremotedir() r={receiver}, rp={receiver_path}, values={dirs}")
+        log.info(f"listremotedir() r={receiver}, rp={receiver_path}, values={dirs}")
         return dirs
 
     def freespace(self):
-        self.trace(f"freespace() = {self.space}")
+        log.info(f"freespace() = {self.space}")
         return self.space

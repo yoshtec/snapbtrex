@@ -2,18 +2,19 @@
 import time
 import unittest
 
-from snapbtrex.operations import Operations, format_bytes, parse_rate
+from snapbtrex.operations import Operations
 
 
 class TestPipe(unittest.TestCase):
     def setUp(self):
-        self.log = []
-        self.ops = Operations(path=".", trace=self.log.append)
+        self.ops = Operations(path=".")
 
     def test_copies_data(self):
-        total = self.ops.pipe(["head", "-c", "3000000", "/dev/zero"], ["wc", "-c"])
+        with self.assertLogs("snapbtrex", "INFO") as logs:
+            total = self.ops.pipe(["head", "-c", "3000000", "/dev/zero"], ["wc", "-c"])
         self.assertEqual(total, 3000000)
-        self.assertTrue(any("3000000" in line for line in self.log), self.log)
+        # output of the receiver is logged
+        self.assertTrue(any("3000000" in line for line in logs.output), logs.output)
 
     def test_failing_sender(self):
         with self.assertRaisesRegex(RuntimeError, "send exit code 1"):
@@ -38,22 +39,6 @@ class TestPipe(unittest.TestCase):
         # 300000 bytes at 1MiB/s take about 0.29s
         self.assertGreater(elapsed, 0.2)
         self.assertLess(elapsed, 2)
-
-    def test_parse_rate(self):
-        self.assertEqual(parse_rate("0"), 0)
-        self.assertEqual(parse_rate(0), 0)
-        self.assertEqual(parse_rate("100"), 100)
-        self.assertEqual(parse_rate("2k"), 2048)
-        self.assertEqual(parse_rate("1.5M"), 1572864)
-        self.assertEqual(parse_rate("1g"), 1024**3)
-        for bad in ["", "abc", "-1", "1x", "1 kb"]:
-            with self.subTest(bad=bad):
-                self.assertRaises(ValueError, parse_rate, bad)
-
-    def test_format_bytes(self):
-        self.assertEqual(format_bytes(0), "0B")
-        self.assertEqual(format_bytes(1536), "1.5KiB")
-        self.assertEqual(format_bytes(3 * 1024**3), "3.0GiB")
 
 
 if __name__ == "__main__":

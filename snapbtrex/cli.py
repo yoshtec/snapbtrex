@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
+import argparse
+import logging
 import sys
 import time
-from typing import ClassVar
 
+from . import operations as operations_module
 from . import sudoers
 from .operations import (
     DATE_FORMAT,
@@ -11,100 +13,51 @@ from .operations import (
     DryOperations,
     FakeOperations,
     Operations,
-    parse_rate,
 )
+from .units import parse_age, parse_rate, parse_size
+
+log = logging.getLogger("snapbtrex")
+
+# snapshots of the built-in test mode (--test) and their size
+TEST_SNAPSHOTS = {f"20101201-0{hour}0000": hour for hour in range(9)}
 
 
-def default_trace(fmt, *args, **kwargs):
-    try:
-        if args:
-            print(fmt % args)
-        elif kwargs:
-            print(fmt % kwargs)
-        else:
-            print(fmt)
-    except (TypeError, ValueError, KeyError):
-        # fmt is not a format string for these arguments
-        print(fmt)
+class _Formatter(logging.Formatter):
+    """Messages with UTC timestamps (optional) and a level prefix for
+    warnings and errors"""
+
+    converter = time.gmtime
+
+    def __init__(self, timestamps):
+        fmt = ("%(asctime)s: " if timestamps else "") + "%(prefix)s%(message)s"
+        super().__init__(fmt, datefmt=DATE_FORMAT)
+
+    def format(self, record):
+        record.prefix = (
+            f"{record.levelname}: " if record.levelno >= logging.WARNING else ""
+        )
+        return super().format(record)
 
 
-def log_trace(fmt, *args, **kwargs):
-    tt = time.strftime(DATE_FORMAT, time.gmtime(None)) + ": " + fmt
-    default_trace(tt, *args, **kwargs)
+def setup_logging(verbose):
+    """--verbose: log everything to stdout, with timestamps unless stdout is a
+    terminal. Warnings and errors always reach stderr (once on a terminal)."""
+    log.handlers.clear()
+    log.propagate = False
+    log.setLevel(logging.INFO if verbose else logging.WARNING)
+    to_terminal = sys.stdout.isatty()
+    if verbose:
+        out = logging.StreamHandler(sys.stdout)
+        out.setFormatter(_Formatter(timestamps=not to_terminal))
+        log.addHandler(out)
+    if not (verbose and to_terminal):
+        err = logging.StreamHandler(sys.stderr)
+        err.setLevel(logging.WARNING)
+        err.setFormatter(_Formatter(timestamps=False))
+        log.addHandler(err)
 
 
-def null_trace(fmt, *args, **kwargs):
-    pass
-
-
-def main(argv=None):
-    import argparse
-
-    if argv is None:
-        argv = sys.argv[1:]
-
-    class UnitInt(int):
-        format = ""
-        mods: ClassVar[dict] = {}
-
-        @classmethod
-        def parse(cls, target_str):
-            import re
-
-            form = cls.format % "|".join(x for x in cls.mods if x is not None)
-            m = re.fullmatch(form, target_str, re.IGNORECASE)
-            if m:
-                val, mod = m.groups()
-                result = cls.eval(int(val), mod)
-                return result
-            else:
-                raise ValueError(f"Invalid value: {target_str}, expected: {form}")
-
-        def __init__(self, value):
-            super().__init__(value)
-            self.origin = value
-
-        def __new__(cls, value=0):
-            if isinstance(value, str):
-                value = cls.parse(value)
-            return value
-
-        def __str__(self):
-            if isinstance(self.origin, int):
-                return str(self.origin)
-            else:
-                return f"{self.origin}[{int(self)}]"
-
-    class Space(UnitInt):
-        format = "([0-9]+)(%s)?"
-        mods: ClassVar[dict] = {None: 0, "K": 1, "M": 2, "G": 3, "T": 4}
-
-        @staticmethod
-        def eval(val, mod):
-            if mod is None:
-                return val
-            else:
-                return val * 1024 ** Space.mods[mod.upper()]
-
-    class Age(UnitInt):
-        format = "([0-9]+)(%s)?"
-        mods: ClassVar[dict] = {
-            None: 1,
-            "s": 1,
-            "m": 60,
-            "h": 60 * 60,
-            "d": 24 * 60 * 60,
-            "w": 7 * 24 * 60 * 60,
-            "y": (52 * 7 + 1) * 24 * 60 * 60,  # year = 52 weeks + 1 or 2 days
-        }
-
-        @staticmethod
-        def eval(val, mod):
-            if mod is None:
-                return max(0, time.time() - val)
-            else:
-                return max(0, time.time() - val * Age.mods[mod.lower()])
-
+def build_parser():
     parser = argparse.ArgumentParser(
         description="Keep btrfs snapshots for backup, optionally sync to snapshots locally or sends snapshots to "
         "remote systems via ssh. Visit https://github.com/yoshtec/snapbtrex for more insight."
@@ -129,7 +82,7 @@ def main(argv=None):
         dest="target_freespace",
         metavar="SIZE",
         default=None,
-        type=Space,
+        type=parse_size,
         help="Cleanup PATH until at least SIZE is free. SIZE is #bytes, "
         + "or given with K, M, G or T respectively for kilo, ...",
     )
@@ -158,8 +111,8 @@ def main(argv=None):
         dest="max_age",
         metavar="MAX_AGE",
         default=None,
-        type=Age,
-        help="Prefer removal of backups older than MAX_AGE seconds. MAX_AGE is #seconds, "
+        type=parse_age,
+        help="Prefer removal of backups older than MAX_AGE. MAX_AGE is #seconds, "
         + "or given with m (minutes), h (hours), d (days), w (weeks), y (years = 52w + 1d).",
     )
 
@@ -297,26 +250,105 @@ def main(argv=None):
         help="Cleanup local synced backups until N backups remain, if unset keep all locally synced backups",
     )
 
+    return parser
+
+
+def make_operations(pa):
+    """Operations for the mode selected on the command line"""
+    if pa.test:
+        log.info("## TEST ## all operations are only displayed without execution")
+        return FakeOperations(path=pa.path, dirs=dict(TEST_SNAPSHOTS), space=5)
+    if pa.dry_run:
+        log.info(
+            "## DRY RUN ## disk-modifying operations are only displayed "
+            "without execution"
+        )
+        return DryOperations(path=pa.path)
+    return Operations(path=pa.path)
+
+
+def run(operations, pa):
+    """Run the steps selected on the command line, return the exit code.
+
+    A failed step is logged and the next steps still run, except for a failed
+    snapshot, which stops right away so nothing gets deleted.
+    """
+    failed = False
+
+    # 1. Snapshot
+    if pa.snap:
+        try:
+            operations.snap(path=pa.snap)
+        except RuntimeError as e:
+            log.error("snapshot failed: %s", e)
+            return 1
+
+    # 2. remote transfer: host and remote dir are needed
+    if pa.remote_host is not None:
+        try:
+            operations.transfer(
+                pa.remote_host,
+                pa.remote_dir,
+                pa.remote_link,
+                pa.ssh_port,
+                pa.rate_limit,
+            )
+            if pa.remote_keep is not None:
+                operations.remotecleandir(
+                    pa.remote_host,
+                    pa.remote_dir,
+                    pa.remote_keep,
+                    pa.ssh_port,
+                )
+        except RuntimeError as e:
+            log.error("transfer to remote host failed: %s", e)
+            failed = True
+
+    # 3. Local sync to another path
+    if pa.sync_dir is not None:
+        try:
+            operations.sync_local(pa.sync_dir)
+            if pa.sync_keep is not None:
+                operations.sync_cleandir(pa.sync_dir, pa.sync_keep)
+        except RuntimeError as e:
+            log.error("local sync failed: %s", e)
+            failed = True
+
+    # 4. Cleanup local
+    if pa.target_freespace is not None or pa.target_backups is not None:
+        try:
+            if pa.keep_backups == DEFAULT_KEEP_BACKUPS:
+                operations.log_local(
+                    f"using default value for --keep-backups: {DEFAULT_KEEP_BACKUPS}"
+                )
+            operations.cleandir(pa)
+        except RuntimeError as e:
+            log.error("cleanup failed: %s", e)
+            failed = True
+    else:
+        operations.log_local(
+            "no options for cleaning were passed -> keeping all snapshots"
+        )
+
+    return 1 if failed else 0
+
+
+def main(argv=None):
+    if argv is None:
+        argv = sys.argv[1:]
+
+    parser = build_parser()
+
     # safety net if no arguments are given call for usage
-    if len(argv) == 0:
+    if not argv:
         parser.print_usage()
         return 0
 
     pa = parser.parse_args(argv)
-
-    if pa.verbose:
-        if sys.stdout.isatty():
-            trace = default_trace
-        else:
-            # use logging with timestamps on script output
-            trace = log_trace
-    else:
-        trace = null_trace
+    setup_logging(pa.verbose)
 
     if pa.explain:
-        from . import operations
-
-        sys.stdout.write(operations.__doc__)
+        sys.stdout.write(operations_module.__doc__)
         return 0
 
     if pa.path is None:
@@ -336,101 +368,4 @@ def main(argv=None):
             return 1
         return 0
 
-    if pa.test:
-        trace("## TEST ##")
-        trace(
-            "## TEST ## Testing mode: all operations are only displayed without execution"
-        )
-        trace("## TEST ##")
-        operations = FakeOperations(
-            path=pa.path,
-            trace=trace,
-            dirs={
-                "20101201-000000": 0,
-                "20101201-010000": 1,
-                "20101201-020000": 2,
-                "20101201-030000": 3,
-                "20101201-040000": 4,
-                "20101201-050000": 5,
-                "20101201-060000": 6,
-                "20101201-070000": 7,
-                "20101201-080000": 8,
-            },
-            space=5,
-        )
-    elif pa.dry_run:
-        trace("## DRY RUN ##")
-        trace(
-            "## DRY RUN ## Dry Run mode: disk-modifying operations are only displayed without execution"
-        )
-        trace("## DRY RUN ##")
-        operations = DryOperations(path=pa.path, trace=trace)
-    else:
-        operations = Operations(path=pa.path, trace=trace)
-
-    # -- Actions --
-    failed = False
-
-    def report_error(log, message):
-        """Log an error, print it to stderr and remember to exit with 1"""
-        nonlocal failed
-        failed = True
-        log(f"ERROR: {message}")
-        # the verbose log already shows it on a terminal, otherwise (no
-        # --verbose, or output redirected to a log file) print it to stderr
-        if trace is not default_trace:
-            print(f"ERROR: {message}", file=sys.stderr)
-
-    # 1. Snapshot, stop on failure so nothing is deleted
-    if pa.snap:
-        try:
-            operations.snap(path=pa.snap)
-        except RuntimeError as e:
-            report_error(operations.log_local, f"snapshot failed: {e}")
-            return 1
-
-    # 2. remote transfer: host and remote dir are needed
-    if not (pa.remote_host is None and pa.remote_dir is None):
-        try:
-            operations.transfer(
-                pa.remote_host,
-                pa.remote_dir,
-                pa.remote_link,
-                pa.ssh_port,
-                pa.rate_limit,
-            )
-            if pa.remote_keep is not None:
-                operations.remotecleandir(
-                    pa.remote_host,
-                    pa.remote_dir,
-                    pa.remote_keep,
-                    pa.ssh_port,
-                )
-        except RuntimeError as e:
-            report_error(operations.log_remote, f"transfer to remote host failed: {e}")
-
-    # 3. Local sync to another path
-    if pa.sync_dir is not None:
-        try:
-            operations.sync_local(pa.sync_dir)
-            if pa.sync_keep is not None:
-                operations.sync_cleandir(pa.sync_dir, pa.sync_keep)
-        except RuntimeError as e:
-            report_error(operations.log_local, f"local sync failed: {e}")
-
-    # 4. Cleanup local
-    if pa.target_freespace is not None or pa.target_backups is not None:
-        try:
-            if pa.keep_backups == DEFAULT_KEEP_BACKUPS:
-                operations.log_local(
-                    f"using default value for --keep-backups: {DEFAULT_KEEP_BACKUPS}"
-                )
-            operations.cleandir(pa)
-        except RuntimeError as e:
-            report_error(operations.log_local, f"cleanup failed: {e}")
-    else:
-        operations.log_local(
-            "no options for cleaning were passed -> keeping all snapshots"
-        )
-
-    return 1 if failed else 0
+    return run(make_operations(pa), pa)

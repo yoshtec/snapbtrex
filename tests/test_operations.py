@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: BSD-2-Clause
 import os
 import time
+import types
 import unittest
 import unittest.mock
 
-from snapbtrex.operations import Operations, timef, timestamp
+from snapbtrex.operations import FakeOperations, Operations, timef, timestamp
 
 
 class TestSnapshotNames(unittest.TestCase):
@@ -43,6 +44,56 @@ class TestSnapshotNames(unittest.TestCase):
         self.assertEqual(
             args, ["ssh", "-o", "BatchMode=yes", "-p", "22", "host", "ls -1 '/a b'"]
         )
+
+
+def snapshots(count, start=1700000000, step=3600):
+    """count snapshot names, one per step seconds"""
+    return {Operations.datestamp(start + i * step): 1 for i in range(count)}
+
+
+def cleanup(dirs, **targets):
+    values = {
+        "keep_backups": 1,
+        "keep_latest": False,
+        "target_freespace": None,
+        "target_backups": None,
+        "max_age": None,
+    }
+    values.update(targets)
+    ops = FakeOperations(path="/snaps", dirs=dict(dirs), space=0)
+    ops.cleandir(types.SimpleNamespace(**values))
+    return sorted(ops.dirs)
+
+
+class TestCleanup(unittest.TestCase):
+    def test_target_backups(self):
+        dirs = snapshots(10)
+        left = cleanup(dirs, target_backups=4)
+        self.assertEqual(len(left), 4)
+        # the newest snapshot is always kept
+        self.assertEqual(left[-1], max(dirs))
+
+    def test_keep_latest(self):
+        dirs = snapshots(10)
+        left = cleanup(dirs, target_backups=3, keep_latest=True)
+        self.assertEqual(left, sorted(dirs)[-3:])
+
+    def test_keep_latest_wins_over_max_age(self):
+        dirs = snapshots(10)
+        left = cleanup(dirs, target_backups=3, keep_latest=True, max_age=1)
+        self.assertEqual(left, sorted(dirs)[-3:])
+
+    def test_max_age_deletes_old_ones_first(self):
+        now = int(time.time())
+        old = snapshots(3, start=now - 100 * 86400, step=60)
+        new = snapshots(3, start=now - 3600, step=60)
+        left = cleanup({**old, **new}, target_backups=3, max_age=30 * 86400)
+        self.assertEqual(left, sorted(new))
+
+    def test_keep_backups_is_lower_bound(self):
+        dirs = snapshots(10)
+        left = cleanup(dirs, target_backups=2, keep_backups=5)
+        self.assertEqual(len(left), 5)
 
 
 if __name__ == "__main__":
