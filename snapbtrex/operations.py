@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: BSD
+# SPDX-License-Identifier: BSD-2-Clause
 
 # Author: Helge Jensen <hej@actua.dk>
 # Author: Jonas von Malottki (yt) <yoshtec@gmx.net>

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-# SPDX-License-Identifier: BSD
+# SPDX-License-Identifier: BSD-2-Clause
 
 import re
 import shlex
