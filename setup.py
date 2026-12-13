@@ -19,7 +19,6 @@ setuptools.setup(
     entry_points={
         "console_scripts": [
             "snapbtrex=snapbtrex.cli:main",
-            "snapbtrex.py=snapbtrex.cli:main",
         ]
     },
     #packages=setuptools.find_packages(exclude=["tests", "tests.*"]),
