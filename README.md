@@ -39,20 +39,20 @@ snapbtrex needs Python 3.10 or newer and the btrfs tools (`btrfs-progs`).
 ## Transferring Snapshots to Remote Host
 
 snapbtrex uses the btrfs send and receive commands to transfer snapshots from a sending host to a receiving host via
-ssh. Using `--ssh-port`, you can specify the port on which such ssh connections will be attempted.
+SSH. Using `--ssh-port`, you can specify the port on which such SSH connections will be attempted.
 With `--rate-limit` you can limit the transfer to a number of bytes per second, e.g. `--rate-limit 10m` for
 10 MiB/s (suffixes `k`, `m`, `g`, `t`).
 
 Both hosts have to be prepared as in the setup instructions if you want to call the script via cronjob. You can always
 call snapbtrex as standalone script if you have appropriate rights.
 
-Specify your target host via  `--remote-host` and the directory with the `--remote-dir` options. Both options have to be
+Specify your target host via `--remote-host` and the directory with the `--remote-dir` options. Both options have to be
 present. The target directory has to be located within a btrfs file system, and it has to be mounted via the root
 volume, or else btrfs might fail to receive snapshots.
 
 ### Setup instructions
 
-For transfer backups with ssh within an automated script (cronjob) you have to prepare the systems with the following
+For transfer backups with SSH within an automated script (cronjob) you have to prepare the systems with the following
 steps.
 
 1\. create user `snapbtr` on both systems
@@ -61,7 +61,7 @@ steps.
 sudo adduser snapbtr
 ```
 
-2\. generate ssh key on the sender and copy public key to receiving machine
+2\. generate SSH key on the sender and copy public key to receiving machine
 
 ```sh
 su - snapbtr
@@ -119,17 +119,17 @@ sudoers starts with `^` and ends with `$`; the command path and the arguments ar
 arguments are matched as a whole. The generated rules therefore allow only the exact commands snapbtrex runs,
 for your paths, with a snapshot name in snapbtrex's date format:
 
-* `^/(usr/)?s?bin/btrfs$` matches `btrfs` in `/bin`, `/sbin`, `/usr/bin` or `/usr/sbin`, which differ between
+- `^/(usr/)?s?bin/btrfs$` matches `btrfs` in `/bin`, `/sbin`, `/usr/bin` or `/usr/sbin`, which differ between
   distributions.
-* `[.]` matches a literal dot in a path without needing a backslash, `/?` allows an optional trailing slash.
-* `[0-9]{8}-[0-9]{6}` only matches snapshot names like `20240131-235959`, so neither additional arguments nor
+- `[.]` matches a literal dot in a path without needing a backslash, `/?` allows an optional trailing slash.
+- `[0-9]{8}-[0-9]{6}` only matches snapshot names like `20240131-235959`, so neither additional arguments nor
   `..` can be smuggled in.
 
 Some operations run without `sudo` and need plain read access for the `snapbtr` user: on the sending host
 listing the snapshots in `--path` and `--sync-target` and checking the free space of `--path`; on the receiving
 host listing `--remote-dir` (via `ssh ... ls`).
 
-Paths with white space or characters such as `#`, `,`, `:`, `=`, `\`, `*` or quotes are not supported by
+Paths with whitespace or characters such as `#`, `,`, `:`, `=`, `\`, `*` or quotes are not supported by
 `--sudoers`; use absolute paths.
 
 If your sudo is older than 1.9.10, update it or run snapbtrex as root; wildcard rules such as

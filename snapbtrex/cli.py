@@ -25,7 +25,9 @@ class _Formatter(logging.Formatter):
     """Messages with UTC timestamps (optional) and a level prefix for
     warnings and errors"""
 
-    converter = time.gmtime
+    @staticmethod
+    def converter(secs: float | None = None) -> time.struct_time:
+        return time.gmtime(secs)
 
     def __init__(self, timestamps):
         fmt = ("%(asctime)s: " if timestamps else "") + "%(prefix)s%(message)s"
