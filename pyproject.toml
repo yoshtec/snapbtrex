@@ -1,0 +1,73 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "snapbtrex"
+dynamic = ["version"]
+description = "snapbtrex is a small utility that keeps snapshots of btrfs filesystems and optionally send them to a remote system or syncs them locally."
+readme = "README.md"
+license = "BSD-2-Clause"
+license-files = ["LICENSE"]
+authors = [{ name = "Yoshtec", email = "yoshtec@gmail.com" }]
+requires-python = ">=3.10"
+classifiers = [
+    "Development Status :: 5 - Production/Stable",
+    "Programming Language :: Python :: 3",
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+]
+keywords = [
+    "btrfs",
+    "snapshot",
+    "backups",
+    "backup",
+    "btrfs incremental-backups",
+    "btrfs-filesystem",
+    "transferring-snapshots",
+    "btrfs send-receive",
+]
+
+[project.urls]
+Homepage = "https://github.com/yoshtec/snapbtrex"
+
+[project.scripts]
+snapbtrex = "snapbtrex.cli:main"
+
+[tool.setuptools]
+packages = ["snapbtrex"]
+
+[tool.setuptools.dynamic]
+version = { attr = "snapbtrex.__version__" }
+
+# Linter settings, also used by Super-Linter (see .github/workflows/superlinter.yml).
+# The rules are listed explicitly so that a new ruff version does not change them.
+[tool.ruff]
+line-length = 88
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "B",    # flake8-bugbear
+    "BLE",  # no blind except
+    "C4",   # comprehensions
+    "E4",   # pycodestyle imports
+    "E7",   # pycodestyle statements
+    "E9",   # pycodestyle runtime errors
+    "F",    # pyflakes
+    "FURB", # refurb
+    "I",    # isort
+    "ISC",  # implicit string concatenation
+    "PLW",  # pylint warnings
+    "RUF",  # ruff
+    "SIM",  # simplify
+    "TRY",  # tryceratops
+    "UP",   # pyupgrade
+]
+ignore = [
+    "TRY003", # messages in RuntimeError(...) are fine, no exception class per message
+    "TRY400", # expected failures are logged without traceback
+]
+
+[tool.isort]
+profile = "black"
