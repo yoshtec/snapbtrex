@@ -5,7 +5,7 @@ import logging
 import sys
 import time
 
-from . import __version__, operations, sshfilter, sudoers
+from . import __version__, operations, remotehelper, sudoers
 from .operations import (
     DATE_FORMAT,
     DEFAULT_KEEP_BACKUPS,
@@ -180,10 +180,10 @@ def build_parser():
     )
 
     permissions.add_argument(
-        "--ssh-filter",
-        dest="ssh_filter",
-        help="Print a filter script for the receiving host, to be used as forced "
-        "command in root's authorized_keys instead of sudoers rules, and stop",
+        "--remote-helper-script",
+        dest="remote_helper_script",
+        help="Print the helper script for the receiving host (see --remote-helper) "
+        "and stop",
         action="store_true",
     )
 
@@ -232,6 +232,15 @@ def build_parser():
     )
 
     transfer_group.add_argument(
+        "--remote-helper",
+        metavar="HELPER",
+        dest="remote_helper",
+        help="Run btrfs and ln on the remote host via this helper script with sudo, "
+        "which needs only one sudoers rule and also works with sudo-rs. "
+        f"Create it with --remote-helper-script (default {remotehelper.HELPER_PATH})",
+    )
+
+    transfer_group.add_argument(
         "--ssh-port", metavar="SSHPORT", dest="ssh_port", default="22", help="SSH port"
     )
 
@@ -273,14 +282,17 @@ def make_operations(pa):
     """Operations for the mode selected on the command line"""
     if pa.test:
         log.info("## TEST ## all operations are only displayed without execution")
-        return FakeOperations(path=pa.path, dirs=dict(TEST_SNAPSHOTS), space=5)
-    if pa.dry_run:
+        ops = FakeOperations(path=pa.path, dirs=dict(TEST_SNAPSHOTS), space=5)
+    elif pa.dry_run:
         log.info(
             "## DRY RUN ## disk-modifying operations are only displayed "
             "without execution"
         )
-        return DryOperations(path=pa.path)
-    return Operations(path=pa.path)
+        ops = DryOperations(path=pa.path)
+    else:
+        ops = Operations(path=pa.path)
+    ops.remote_helper = pa.remote_helper
+    return ops
 
 
 def run(ops, pa):
@@ -374,7 +386,14 @@ def main(argv=None):
         print("--remote-host and --remote-dir have to be given together")
         return 1
 
-    if pa.sudoers or pa.ssh_filter:
+    if pa.remote_helper is not None:
+        try:
+            remotehelper.check_helper_path(pa.remote_helper)
+        except ValueError as e:
+            print(f"Error: {e}")
+            return 1
+
+    if pa.sudoers or pa.remote_helper_script:
         try:
             if pa.sudoers:
                 sudo = sudoers.sudo_info()
@@ -382,7 +401,7 @@ def main(argv=None):
                     log.warning("%s", warning)
                 text = sudoers.generate(pa, argv, sudo)
             else:
-                text = sshfilter.generate(pa, argv)
+                text = remotehelper.generate(pa, argv)
         except ValueError as e:
             print(f"Error: {e}")
             return 1

@@ -29,6 +29,7 @@ def args(**kw):
         "sync_dir": SYNC_DIR,
         "sync_keep": 2,
         "sudoers_user": "snapbtr",
+        "remote_helper": None,
         "dry_run": False,
         "test": False,
     }
