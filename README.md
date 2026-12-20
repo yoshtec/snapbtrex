@@ -135,6 +135,62 @@ Paths with whitespace or characters such as `#`, `,`, `:`, `=`, `\`, `*` or quot
 If your sudo is older than 1.9.10, update it or run snapbtrex as root; wildcard rules such as
 `/bin/btrfs subvolume delete *` are not recommended, because `*` also matches spaces and further arguments.
 
+**sudo-rs** (the default `sudo` since Ubuntu 25.10) does not support regular expressions, and its only
+argument wildcard is a trailing `*` that allows any arguments, so the rules above do not work with it.
+`--sudoers` warns if the local `sudo` is sudo-rs. Your options are:
+
+- switch back to the original sudo, on Ubuntu with `sudo update-alternatives --config sudo`,
+- run snapbtrex as root on the sending host, and
+- use the SSH filter below on the receiving host, which needs no sudo at all.
+
+### Receiving host without sudo: SSH filter
+
+Instead of sudoers rules, the receiving host can get a small filter script that SSH runs as a
+[forced command](https://man.openbsd.org/sshd#command=_command_) for the sending host's key. The SSH login is
+`root`, but whatever command the client asks for, sshd only runs the filter. The filter checks the requested
+command against the same regular expressions as the sudoers rules and runs it, or refuses it with exit code 1
+and a line in the auth log. This works with the original sudo, sudo-rs, doas, or no sudo on the receiving host,
+and the key cannot be used for a shell, port forwarding or anything else.
+
+Generate the filter by appending `--ssh-filter` to your command line, with `root@` as the remote user:
+
+```sh
+snapbtrex --snap /mnt/btrfs/@subvol2/ --path /mnt/btrfs/.mysnapshots/subvol2/ --target-backups 10 \
+  --remote-host root@123.45.56.78 --remote-dir /mnt/btrfs/.backup/subvol2/ --remote-keep 50 \
+  --ssh-filter > snapbtrex-filter
+```
+
+The heart of the script is the list of allowed commands (snapbtrex prefixes some with `sudo`, which the filter
+removes first):
+
+```sh
+allowed=(
+  # --remote-dir: list snapshots
+  '^ls -1 /mnt/btrfs/[.]backup/subvol2/?$'
+  # --remote-dir: receive snapshots
+  '^btrfs receive /mnt/btrfs/[.]backup/subvol2/?$'
+  # --remote-keep: delete old remote snapshots
+  '^btrfs subvolume delete /mnt/btrfs/[.]backup/subvol2/[0-9]{8}-[0-9]{6}$'
+)
+```
+
+Install it on the receiving host:
+
+1. Save it as `/usr/local/sbin/snapbtrex-filter`, owned by root and not writable by others:
+   `sudo install -o root -g root -m 755 snapbtrex-filter /usr/local/sbin/`.
+2. Add the public key of the user running snapbtrex on the sending host to `/root/.ssh/authorized_keys`, as
+   one line with these options in front (`from=` is optional and limits the key to the sender's address):
+
+   ```text
+   restrict,from="12.34.56.78",command="/usr/local/sbin/snapbtrex-filter" ssh-ed25519 AAAA... snapbtr@sender
+   ```
+
+3. sshd has to allow root logins with keys, e.g. `PermitRootLogin prohibit-password` (the default on most
+   distributions) or `PermitRootLogin forced-commands-only`.
+
+Generate the filter again whenever you change `--remote-dir`, `--remote-link` or `--remote-keep`. The sending
+host still needs sudoers rules (or has to run snapbtrex as root) for its own `btrfs` commands.
+
 ## Examples
 
 ### Shell

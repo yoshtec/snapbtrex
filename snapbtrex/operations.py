@@ -106,7 +106,11 @@ and need sudo >= 1.9.10. Install them with:
   sudo visudo -f /etc/sudoers.d/90_snapbtrsnd   (sending machine)
   sudo visudo -f /etc/sudoers.d/90_snapbtrrcv   (receiving machine)
 --
-With older sudo versions run snapbtrex as root.
+With older sudo versions or sudo-rs (Ubuntu 25.10 and newer), which does
+not support regular expressions, run snapbtrex as root on the sending
+machine, and use --ssh-filter instead of sudoers rules for the receiving
+machine: it prints a filter script, to be used as forced command for the
+sender's key in root's authorized_keys there.
 
 """
 

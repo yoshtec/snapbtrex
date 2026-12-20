@@ -5,7 +5,7 @@ import logging
 import sys
 import time
 
-from . import __version__, operations, sudoers
+from . import __version__, operations, sshfilter, sudoers
 from .operations import (
     DATE_FORMAT,
     DEFAULT_KEEP_BACKUPS,
@@ -165,14 +165,25 @@ def build_parser():
     )
 
     sudoers_group = parser.add_argument_group(
-        title="Sudoers",
-        description="Print the sudoers rules needed to run the given command line "
-        "as an unprivileged user (sudo >= 1.9.10), then stop without executing anything.",
+        title="Permissions",
+        description="Print what is needed to run the given command line as an "
+        "unprivileged user, then stop without executing anything.",
     )
 
-    sudoers_group.add_argument(
+    permissions = sudoers_group.add_mutually_exclusive_group()
+
+    permissions.add_argument(
         "--sudoers",
-        help="Print sudoers rules for the sending (and receiving) host and stop",
+        help="Print sudoers rules for the sending (and receiving) host and stop. "
+        "The rules need sudo >= 1.9.10, not sudo-rs.",
+        action="store_true",
+    )
+
+    permissions.add_argument(
+        "--ssh-filter",
+        dest="ssh_filter",
+        help="Print a filter script for the receiving host, to be used as forced "
+        "command in root's authorized_keys instead of sudoers rules, and stop",
         action="store_true",
     )
 
@@ -363,12 +374,19 @@ def main(argv=None):
         print("--remote-host and --remote-dir have to be given together")
         return 1
 
-    if pa.sudoers:
+    if pa.sudoers or pa.ssh_filter:
         try:
-            sys.stdout.write(sudoers.generate(pa, argv, sudoers.sudo_version()))
+            if pa.sudoers:
+                sudo = sudoers.sudo_info()
+                for warning in sudoers.warnings(sudo):
+                    log.warning("%s", warning)
+                text = sudoers.generate(pa, argv, sudo)
+            else:
+                text = sshfilter.generate(pa, argv)
         except ValueError as e:
             print(f"Error: {e}")
             return 1
+        sys.stdout.write(text)
         return 0
 
     return run(make_operations(pa), pa)
