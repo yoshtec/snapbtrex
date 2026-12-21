@@ -205,7 +205,8 @@ _REMOTE = {
     "remote_command": _ssh_word,
 }
 
-_LOCAL = {"dir": _path, "keep": _int(0), "link": _path}
+# keep: the newest snapshot is the parent of the next transfer, it always stays
+_LOCAL = {"dir": _path, "keep": _int(1), "link": _path}
 
 _JOB = {
     "subvolume": _path,
@@ -220,7 +221,7 @@ _JOB = {
     "local": lambda value, where: value,
 }
 
-_RECEIVE = {"dir": _path, "keep": _int(0), "link": _path}
+_RECEIVE = {"dir": _path, "keep": _int(1), "link": _path}
 
 
 def _job(name, value):

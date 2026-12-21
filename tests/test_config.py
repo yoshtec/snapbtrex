@@ -171,6 +171,8 @@ class TestParse(unittest.TestCase):
             (job + '[[snapshot.a.local]]\ndir = "/a/"\n', "snapshot dir of the job"),
             (job + '[snapshot.b]\ndir = "/a/"\n', "same dir as snapshot.a"),
             ("[receive.a]\nkeep = 1\n", "missing key dir"),
+            ('[receive.a]\ndir = "/r"\nkeep = 0\n', "out of range"),
+            (job + '[[snapshot.a.local]]\ndir = "/l"\nkeep = 0\n', "out of range"),
             ('[receive.a]\ndir = "/r"\nlink = "r"\n', "not an absolute path"),
             ('[receive."a/b"]\ndir = "/r"\n', "not a valid name"),
         ]:
