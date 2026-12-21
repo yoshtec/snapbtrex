@@ -165,6 +165,17 @@ already has (`snapbtrex list NAME`), and sends the newer ones, each based on the
 receiving host's own config decides where the snapshots go, how many it keeps and where the link points to. No paths
 and no delete commands go over SSH.
 
+A snapshot only counts as received once `btrfs receive` has finished it, which makes it read-only at the end. If a
+transfer is interrupted, the receiving side deletes the incomplete, writable snapshot. If the receiving host crashed
+or rebooted, the next receive deletes it, and the snapshot is sent again. Only one receive into a directory runs at a
+time; a second one fails with `another receive into DIR is still running`. The same applies to local targets.
+Do not make snapshots in a receiving directory or a local target writable: snapbtrex takes them for incomplete
+ones and deletes them.
+
+If the connection breaks without the receiving host noticing, its `btrfs receive` waits for data until sshd gives up
+on the connection, by default after about two hours, and receives into that directory fail until then. With
+`ClientAliveInterval 60` in the `sshd_config` of the receiving host, sshd notices within a few minutes.
+
 Setup, with the user `snapbtr` on the receiving host:
 
 1\. Install snapbtrex as root on both hosts, see [Installation](#installation).

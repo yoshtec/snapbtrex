@@ -70,10 +70,17 @@ snapbtrex runs as root. Remote targets are reached via ssh, where snapbtrex
 runs again (via sudo): 'snapbtrex list NAME' and 'snapbtrex receive NAME'.
 The receiving host's own configuration decides where NAME goes, how many
 snapshots it keeps and where the link to the newest one is.
+
+btrfs receive makes a snapshot read-only when it is complete, so only those
+count as received. A writable one is left over from a receive that did not
+finish: it would be taken for the parent of the next transfer, which then
+fails. When a receive fails, snapbtrex deletes what it created; what a crash
+or a reboot left behind, the next receive deletes.
 """
 
 import calendar
 import contextlib
+import fcntl
 import itertools
 import logging
 import math
@@ -189,16 +196,22 @@ class Operations:
     def __init__(self, path=None):
         self.path = path
 
-    def check_call(self, args, dry_safe=False):
+    def check_call(self, args, dry_safe=False, pass_fds=()):
         """Run args, log its output and return stdout; fail on exit code != 0.
 
         dry_safe marks commands that only read and run in dry-run mode too.
+        pass_fds: file descriptors the command inherits
         """
         cmd_str = " ".join(args)
         log.info(LOG_EXEC + cmd_str)
         try:
             p = subprocess.run(
-                args, check=False, capture_output=True, text=True, errors="replace"
+                args,
+                check=False,
+                capture_output=True,
+                text=True,
+                errors="replace",
+                pass_fds=pass_fds,
             )
         except OSError as e:
             raise RuntimeError(f"failed {cmd_str}: {e}") from e
@@ -219,11 +232,12 @@ class Operations:
         if text:
             log.info(prefix + text)
 
-    def pipe(self, send_args, receive_args, rate_limit=0):
+    def pipe(self, send_args, receive_args, rate_limit=0, pass_fds=()):
         """Run send_args | receive_args, e.g. btrfs send | btrfs receive.
 
         The data is copied in Python, limited to rate_limit bytes per second
-        if it is not 0. Fails if either side fails.
+        if it is not 0. Fails if either side fails. receive_args inherits the
+        file descriptors pass_fds.
         """
         cmd_str = f"{' '.join(send_args)} | {' '.join(receive_args)}"
         log.info(LOG_EXEC + cmd_str)
@@ -240,6 +254,7 @@ class Operations:
                     stdin=subprocess.PIPE,
                     stdout=recv_out,
                     stderr=recv_out,
+                    pass_fds=pass_fds,
                 )
             except OSError as e:
                 raise RuntimeError(f"failed {cmd_str}: {e}") from e
@@ -325,7 +340,8 @@ class Operations:
         receive = self.ssh_args(
             target, *self.remote_snapbtrex(target, "receive", target.name)
         )
-        self.send_missing(self.remote_list(target), receive, target.rate_limit)
+        for snap, parent in self.missing(self.remote_list(target)):
+            self.send(snap, parent, receive, target.rate_limit)
 
     # --- local targets ---
 
@@ -333,17 +349,16 @@ class Operations:
         """Copy the snapshots target (a LocalTarget) does not have yet, then
         link and clean up there"""
         self.log_local(f"sync to {target.dir}")
-        self.send_missing(
-            self.listdir_path(target.dir),
-            ["btrfs", "receive", target.dir],
-            into=target.dir,
-        )
+        receive = ["btrfs", "receive", target.dir]
+        for snap, parent in self.missing(self.complete_snapshots(target.dir)):
+            with self.received(target.dir) as lock:
+                self.send(snap, parent, receive, pass_fds=lock)
         self.finish(target.dir, target.keep, target.link)
 
-    def send_missing(self, target_snaps, receive_args, rate_limit=0, into=None):
-        """Send the snapshots newer than the newest one both sides have, each
-        with its predecessor as parent, or all if there is none in common.
-        into: local directory the snapshots are received in"""
+    def missing(self, target_snaps):
+        """(snapshot, parent) for the snapshots newer than the newest one both
+        sides have, oldest first, each with its predecessor as parent; all of
+        them if there is none in common, the first one without parent"""
         local_snaps = sorted(self.listdir())
         common = set(target_snaps).intersection(local_snaps)
         parent = max(common) if common else None
@@ -351,11 +366,10 @@ class Operations:
             self.log_local(f"newest snapshot on both sides: {parent}")
         for snap in local_snaps:
             if parent is None or snap > parent:
-                with self.received(into) if into else contextlib.nullcontext():
-                    self.send(snap, parent, receive_args, rate_limit)
+                yield snap, parent
                 parent = snap
 
-    def send(self, snap, parent, receive_args, rate_limit=0):
+    def send(self, snap, parent, receive_args, rate_limit=0, pass_fds=()):
         args = ["btrfs", "send"]
         if parent is None:
             self.log_local(f"send {snap} without parent")
@@ -363,7 +377,7 @@ class Operations:
             self.log_local(f"send {snap} with parent {parent}")
             args += ["-p", os.path.join(self.path, parent)]
         args.append(os.path.join(self.path, snap))
-        self.pipe(args, receive_args, rate_limit)
+        self.pipe(args, receive_args, rate_limit, pass_fds)
 
     # --- receiving side ---
 
@@ -371,29 +385,77 @@ class Operations:
         """Receive one snapshot from stdin into rcv (a Receive), then link and
         clean up"""
         self.log_local(f"receive {rcv.name} into {rcv.dir}")
-        with self.received(rcv.dir):
-            self.check_call(["btrfs", "receive", rcv.dir])
+        with self.received(rcv.dir) as lock:
+            self.check_call(["btrfs", "receive", rcv.dir], pass_fds=lock)
         self.finish(rcv.dir, rcv.keep, rcv.link)
 
     @contextlib.contextmanager
     def received(self, dir):
-        """Check what a btrfs receive into dir left behind: on failure delete
-        the incomplete snapshot, which would be taken for a parent later on"""
-        before = set(os.listdir(dir))
+        """Lock dir for a btrfs receive into it, and check what it received.
+
+        Yields the file descriptors btrfs receive has to inherit, so the lock
+        lasts as long as snapbtrex or btrfs receive runs. With the lock, a
+        writable snapshot in dir is left over from a receive that did not
+        finish (a crash, a reboot), and is deleted. If this receive fails, the
+        snapshots it created are deleted.
+        """
         try:
-            yield
-        except RuntimeError:
-            for name in sorted(set(os.listdir(dir)) - before):
-                if timef(name):
-                    log.warning(f"deleting incomplete snapshot {name} in {dir}")
-                    with contextlib.suppress(RuntimeError):
-                        self.unsnapx(os.path.join(dir, name))
-            raise
-        others = sorted(n for n in set(os.listdir(dir)) - before if not timef(n))
+            fd = os.open(dir, os.O_RDONLY | os.O_DIRECTORY)
+        except OSError as e:
+            raise RuntimeError(f"cannot receive into {dir}: {e.strerror}") from e
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(
+                    f"another receive into {dir} is still running"
+                ) from None
+            for name in self.listdir_path(dir):
+                if not self.complete(os.path.join(dir, name)):
+                    log.warning(
+                        f"deleting incomplete snapshot {name} in {dir}, "
+                        "left over from an interrupted receive"
+                    )
+                    self.unsnapx(os.path.join(dir, name))
+            before = set(os.listdir(dir))
+            try:
+                yield (fd,)
+                self._check_received(dir, sorted(set(os.listdir(dir)) - before))
+            except RuntimeError:
+                for name in sorted(set(os.listdir(dir)) - before):
+                    if timef(name):
+                        log.warning(f"deleting incomplete snapshot {name} in {dir}")
+                        with contextlib.suppress(RuntimeError):
+                            self.unsnapx(os.path.join(dir, name))
+                raise
+        finally:
+            os.close(fd)
+
+    def _check_received(self, dir, names):
+        """names: what a successful btrfs receive created in dir"""
+        others = [n for n in names if not timef(n)]
         if others:
             raise RuntimeError(
                 f"received {', '.join(others)} in {dir}, not a snapshot name"
             )
+        if not names:
+            raise RuntimeError(f"btrfs receive created nothing in {dir}")
+        for name in names:
+            if not self.complete(os.path.join(dir, name)):
+                raise RuntimeError(f"received {name} in {dir}, but it is writable")
+            self.log_local(f"received {os.path.join(dir, name)}")
+
+    @staticmethod
+    def complete(snapshot):
+        """Whether snapshot is read-only, as btrfs receive leaves a complete
+        one. btrfs refuses to write to a read-only snapshot even for root."""
+        return not os.access(snapshot, os.W_OK)
+
+    def complete_snapshots(self, dir):
+        """The snapshots in dir received completely"""
+        return [
+            n for n in self.listdir_path(dir) if self.complete(os.path.join(dir, n))
+        ]
 
     def finish(self, dir, keep=None, link=None):
         """Link to the newest snapshot in dir, then thin out to keep"""
@@ -403,7 +465,7 @@ class Operations:
             self.thin_out(dir, keep)
 
     def link_latest(self, dir, link):
-        snaps = sorted(self.listdir_path(dir))
+        snaps = sorted(self.complete_snapshots(dir))
         if snaps:
             target = os.path.join(dir, snaps[-1])
             self.log_local(f"link {link} -> {target}")
@@ -425,8 +487,9 @@ class Operations:
 
     def thin_out(self, dir, keep):
         """Delete snapshots in dir until keep are left, chosen like the
-        cleanup does; the newest one always stays"""
-        snaps = sorted(self.listdir_path(dir))
+        cleanup does; the newest one always stays. Snapshots still being
+        received do not count."""
+        snaps = sorted(self.complete_snapshots(dir))
         if len(snaps) <= keep:
             self.log_local(f"{len(snaps)} snapshots in {dir}, keeping {keep}")
             return
@@ -587,21 +650,21 @@ class DryOperations(Operations):
         super().__init__(path=path)
         self.dirs = None
 
-    def check_call(self, args, dry_safe=False):
+    def check_call(self, args, dry_safe=False, pass_fds=()):
         cmd_str = " ".join(args)
         if dry_safe:
             log.info(LOG_EXEC + "executing dry-safe command: " + cmd_str)
-            return super().check_call(args, dry_safe)
+            return super().check_call(args, dry_safe, pass_fds)
         log.info(LOG_EXEC + cmd_str)
         return ""
 
-    def pipe(self, send_args, receive_args, rate_limit=0):
+    def pipe(self, send_args, receive_args, rate_limit=0, pass_fds=()):
         parse_rate(rate_limit)
         log.info(f"{LOG_EXEC}{' '.join(send_args)} | {' '.join(receive_args)}")
 
     @contextlib.contextmanager
     def received(self, dir):
-        yield
+        yield ()
 
     @staticmethod
     def symlink(target, link):
@@ -644,6 +707,10 @@ class FakeOperations(DryOperations):
         dirs = ["20101201-030000", "20101201-040000", "20101201-050000"]
         log.info(f"listdir_path() values={dirs}")
         return dirs
+
+    @staticmethod
+    def complete(snapshot):
+        return True
 
     def remote_list(self, target):
         dirs = [

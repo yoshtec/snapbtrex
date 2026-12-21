@@ -2,6 +2,7 @@
 import contextlib
 import io
 import os
+import stat
 import tempfile
 import unittest
 from unittest import mock
@@ -136,10 +137,20 @@ class TestRun(CliTest):
             self.assertFalse(cli._needs_root("run"))
 
 
+def read_only(snapshot):
+    """Operations.complete by the mode, as root may write to anything"""
+    return not os.stat(snapshot).st_mode & stat.S_IWUSR
+
+
+@mock.patch.object(Operations, "complete", staticmethod(read_only))
 class TestReceiveAndList(CliTest):
+    def have(self, *names, mode=0o555):
+        for name in names:
+            os.mkdir(os.path.join(self.receive_dir, name), mode)
+
     def test_list(self):
-        for name in ("20240102-000000", "20240101-000000", "lost+found"):
-            os.mkdir(os.path.join(self.receive_dir, name))
+        self.have("20240102-000000", "20240101-000000", "lost+found")
+        self.have("20240103-000000", mode=0o755)  # incomplete
         code, out, _ = self.main("list", "home")
         self.assertEqual((code, out), (0, "20240101-000000\n20240102-000000\n"))
 
@@ -169,7 +180,7 @@ class TestReceiveAndList(CliTest):
         receive.assert_not_called()
 
     def test_verbose_list_keeps_stdout_clean(self):
-        os.mkdir(os.path.join(self.receive_dir, "20240101-000000"))
+        self.have("20240101-000000")
         code, out, _ = self.main("list", "home", "-v")
         self.assertEqual((code, out), (0, "20240101-000000\n"))
 

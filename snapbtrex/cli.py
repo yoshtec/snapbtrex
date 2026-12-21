@@ -282,7 +282,7 @@ def cmd_list(pa, cfg):
     if rcv is None:
         return 1
     try:
-        snaps = sorted(Operations().listdir_path(rcv.dir))
+        snaps = sorted(Operations().complete_snapshots(rcv.dir))
     except OSError as e:
         log.error(f"cannot list {rcv.dir}: {e.strerror}")
         return 1
