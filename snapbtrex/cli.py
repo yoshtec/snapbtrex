@@ -1,24 +1,59 @@
 # SPDX-License-Identifier: BSD-2-Clause
+"""
+The snapbtrex command line: all settings come from the config file (see
+snapbtrex.config), the command line only selects what to do.
+"""
 
 import argparse
+import getpass
 import logging
+import os
+import shlex
+import shutil
 import sys
 import time
 
-from . import __version__, operations, sudoers
-from .operations import (
-    DATE_FORMAT,
-    DEFAULT_KEEP_BACKUPS,
-    DryOperations,
-    FakeOperations,
-    Operations,
-)
-from .units import parse_age, parse_rate, parse_size
+from . import __version__, config
+from .config import DEFAULT_CONFIG, NAME, ConfigError
+from .operations import DATE_FORMAT, DryOperations, Operations
 
 log = logging.getLogger("snapbtrex")
 
-# snapshots of the built-in test mode (--test) and their size
-TEST_SNAPSHOTS = {f"20101201-0{hour}0000": hour for hour in range(9)}
+README = "https://github.com/yoshtec/snapbtrex#migrating-from-snapbtrex-2"
+
+# options of snapbtrex 2, which had no config file
+LEGACY_OPTIONS = {
+    "--path",
+    "-p",
+    "--snap-to",
+    "--snap",
+    "-s",
+    "--snap-this",
+    "--no-snap",
+    "-S",
+    "--target-freespace",
+    "-F",
+    "--target-backups",
+    "-B",
+    "--keep-backups",
+    "-K",
+    "--max-age",
+    "-A",
+    "--keep-only-latest",
+    "-L",
+    "--test",
+    "--explain",
+    "--remote-host",
+    "--remote-dir",
+    "--remote-link",
+    "--remote-keep",
+    "--ssh-port",
+    "--rate-limit",
+    "--sync-target",
+    "--sync-keep",
+    "--sudoers",
+    "--sudoers-user",
+}
 
 
 class _Formatter(logging.Formatter):
@@ -40,340 +75,332 @@ class _Formatter(logging.Formatter):
         return super().format(record)
 
 
-def setup_logging(verbose):
-    """--verbose: log everything to stdout, with timestamps unless stdout is a
-    terminal. Warnings and errors always reach stderr (once on a terminal)."""
+def setup_logging(verbose, out=None):
+    """--verbose: log everything to out (stdout), with timestamps unless it is
+    a terminal. Warnings and errors always reach stderr (once on a terminal)."""
+    out = sys.stdout if out is None else out
     log.handlers.clear()
     log.propagate = False
     log.setLevel(logging.INFO if verbose else logging.WARNING)
-    to_terminal = sys.stdout.isatty()
+    to_terminal = out.isatty()
     if verbose:
-        out = logging.StreamHandler(sys.stdout)
-        out.setFormatter(_Formatter(timestamps=not to_terminal))
-        log.addHandler(out)
-    if not (verbose and to_terminal):
+        handler = logging.StreamHandler(out)
+        handler.setFormatter(_Formatter(timestamps=not to_terminal))
+        log.addHandler(handler)
+    if not (verbose and (to_terminal or out is sys.stderr)):
         err = logging.StreamHandler(sys.stderr)
         err.setLevel(logging.WARNING)
         err.setFormatter(_Formatter(timestamps=False))
         log.addHandler(err)
 
 
+def _common_options(suppress):
+    """--config and --verbose, before or after the command. The copy for the
+    commands has no defaults, so it does not overwrite values given before."""
+    default = argparse.SUPPRESS if suppress else None
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--config",
+        "-c",
+        metavar="FILE",
+        default=default if suppress else DEFAULT_CONFIG,
+        help=f"config file (default: {DEFAULT_CONFIG})",
+    )
+    common.add_argument(
+        "--verbose",
+        "-v",
+        action="store_true",
+        default=default if suppress else False,
+        help="log every step and command",
+    )
+    return common
+
+
 def build_parser():
     parser = argparse.ArgumentParser(
-        description="Keep btrfs snapshots for backup, optionally sync to snapshots locally or sends snapshots to "
-        "remote systems via ssh. Visit https://github.com/yoshtec/snapbtrex for more insight."
+        prog="snapbtrex",
+        description="Keep btrfs snapshots and transfer them to other hosts or "
+        "file systems. All settings are in the config file, see "
+        "https://github.com/yoshtec/snapbtrex",
+        parents=[_common_options(suppress=False)],
     )
-
-    parser.add_argument(
-        "--path",
-        "-p",
-        "--snap-to",
-        metavar="PATH",
-        required=False,
-        help="Target path for new snapshots and cleanup operations",
-    )
-
-    target_group = parser.add_argument_group(
-        title="Cleanup", description="Delete backup snapshots until the targets are met"
-    )
-
-    target_group.add_argument(
-        "--target-freespace",
-        "-F",
-        dest="target_freespace",
-        metavar="SIZE",
-        default=None,
-        type=parse_size,
-        help="Cleanup PATH until at least SIZE is free. SIZE is #bytes, "
-        "or given with K, M, G or T respectively for kilo, ...",
-    )
-
-    target_group.add_argument(
-        "--target-backups",
-        "-B",
-        dest="target_backups",
-        metavar="#",
-        type=int,
-        help="Cleanup PATH until at most B backups remain",
-    )
-
-    target_group.add_argument(
-        "--keep-backups",
-        "-K",
-        metavar="N",
-        type=int,
-        default=DEFAULT_KEEP_BACKUPS,
-        help="Keep minimum of N backups -> This is a lower bound. the lower bound is valid for all other options",
-    )
-
-    target_group.add_argument(
-        "--max-age",
-        "-A",
-        dest="max_age",
-        metavar="MAX_AGE",
-        default=None,
-        type=parse_age,
-        help="Prefer removal of backups older than MAX_AGE. MAX_AGE is #seconds, "
-        "or given with m (minutes), h (hours), d (days), w (weeks), y (years = 52w + 1d).",
-    )
-
-    target_group.add_argument(
-        "--keep-only-latest",
-        "-L",
-        dest="keep_latest",
-        action="store_true",
-        help="lets you keep only the latest snapshots",
-    )
-
-    snap_group = parser.add_mutually_exclusive_group(required=False)
-
-    snap_group.add_argument(
-        "--snap",
-        "-s",
-        "--snap-this",
-        metavar="SUBVOL",
-        default=".",
-        help="Take snapshot of SUBVOL on invocation",
-    )
-
-    snap_group.add_argument(
-        "--no-snap",
-        "-S",
-        dest="snap",
-        help="Do not take snapshot",
-        action="store_const",
-        const=None,
-    )
-
-    parser.add_argument("--test", help="Execute built-in tests", action="store_true")
-
-    parser.add_argument(
-        "--explain", help="Explain what %(prog)s does (and stop)", action="store_true"
-    )
-
-    parser.add_argument(
-        "--dry-run",
-        help="Do not execute commands, but print shell commands to stdout that would be executed",
-        dest="dry_run",
-        action="store_true",
-    )
-
-    parser.add_argument("--verbose", "-v", help="Verbose output", action="store_true")
-
     parser.add_argument(
         "--version", action="version", version=f"%(prog)s {__version__}"
     )
+    common = [_common_options(suppress=True)]
+    commands = parser.add_subparsers(dest="command", metavar="COMMAND", required=True)
 
-    sudoers_group = parser.add_argument_group(
-        title="Permissions",
-        description="Print what is needed to run the given command line as an "
-        "unprivileged user, then stop without executing anything.",
+    run = commands.add_parser(
+        "run",
+        parents=common,
+        help="snapshot, transfer to all targets and clean up (as root)",
+        description="For each job ([snapshot.NAME] in the config): take a "
+        "snapshot, send it to the remote and local targets, clean up.",
     )
-
-    sudoers_group.add_argument(
-        "--sudoers",
-        help="Print sudoers rules for the sending (and receiving) host and stop. "
-        "The rules need sudo >= 1.9.10, not sudo-rs.",
+    run.add_argument(
+        "jobs", nargs="*", metavar="JOB", help="only these jobs (default: all)"
+    )
+    run.add_argument(
+        "--dry-run",
+        "-n",
         action="store_true",
+        help="only log the commands that would change something",
     )
 
-    sudoers_group.add_argument(
-        "--sudoers-user",
-        metavar="USER",
-        dest="sudoers_user",
-        help="User the rules are for (default: current user; "
-        "on the receiving host the user of --remote-host USER@HOST, if given)",
+    receive = commands.add_parser(
+        "receive",
+        parents=common,
+        help="receive a snapshot from stdin into [receive.NAME] (as root)",
+    )
+    receive.add_argument("name", metavar="NAME")
+
+    listing = commands.add_parser(
+        "list",
+        parents=common,
+        help="list the snapshots received as [receive.NAME]",
+    )
+    listing.add_argument("name", metavar="NAME")
+
+    commands.add_parser(
+        "check",
+        parents=common,
+        help="check the config file and show how to set up sudo and ssh",
     )
 
-    transfer_group = parser.add_argument_group(
-        title="Transfer",
-        description="Transfer snapshots to other hosts via ssh. "
-        "It is assumed that the user running the script is run can connect to the remote host "
-        "via keys and without passwords. See --explain or visit the homepage for more info",
+    commands.add_parser(
+        "serve",
+        parents=common,
+        help="forced command for authorized_keys: only allow list and receive",
+        description="Runs as the ssh user: allows only the 'snapbtrex list NAME' "
+        "and 'snapbtrex receive NAME' requests from SSH_ORIGINAL_COMMAND and "
+        "runs them via sudo.",
     )
-
-    transfer_group.add_argument(
-        "--remote-host",
-        metavar="HOST",
-        dest="remote_host",
-        help="Transfer to target host via ssh.",
-    )
-
-    transfer_group.add_argument(
-        "--remote-dir",
-        metavar="PATH",
-        dest="remote_dir",
-        help="Transfer the snapshot to this PATH on the target host",
-    )
-
-    transfer_group.add_argument(
-        "--remote-link",
-        metavar="LINK",
-        dest="remote_link",
-        help="Create a link the transferred snapshot to this LINK",
-    )
-
-    transfer_group.add_argument(
-        "--remote-keep",
-        metavar="N",
-        type=int,
-        dest="remote_keep",
-        help="Cleanup remote backups until N backups remain, if unset keep all remote transferred backups",
-    )
-
-    transfer_group.add_argument(
-        "--ssh-port", metavar="SSHPORT", dest="ssh_port", default="22", help="SSH port"
-    )
-
-    transfer_group.add_argument(
-        "--rate-limit",
-        metavar="RATE",
-        dest="rate_limit",
-        default="0",
-        type=parse_rate,
-        help="Limit the transfer to a maximum of RATE bytes per "
-        'second. A suffix of "k", "m", "g", or "t" can be added '
-        "to denote kilobytes (*1024), megabytes, and so on. 0 means no limit.",
-    )
-
-    sync_group = parser.add_argument_group(
-        title="Sync Local",
-        description="Transfer snapshots to another local (btrfs) filesystem.",
-    )
-
-    sync_group.add_argument(
-        "--sync-target",
-        metavar="PATH",
-        dest="sync_dir",
-        help="Copy snapshot to this path",
-    )
-
-    sync_group.add_argument(
-        "--sync-keep",
-        metavar="N",
-        type=int,
-        dest="sync_keep",
-        help="Cleanup local synced backups until N backups remain, if unset keep all locally synced backups",
-    )
-
     return parser
 
 
-def make_operations(pa):
-    """Operations for the mode selected on the command line"""
-    if pa.test:
-        log.info("## TEST ## all operations are only displayed without execution")
-        return FakeOperations(path=pa.path, dirs=dict(TEST_SNAPSHOTS), space=5)
-    if pa.dry_run:
-        log.info(
-            "## DRY RUN ## disk-modifying operations are only displayed "
-            "without execution"
-        )
-        return DryOperations(path=pa.path)
-    return Operations(path=pa.path)
+def _executable():
+    """Absolute path of the snapbtrex command, as sudoers has to name it"""
+    if os.path.basename(sys.argv[0]) == "snapbtrex":
+        path = shutil.which(sys.argv[0])
+        if path:
+            return os.path.abspath(path)
+    # e.g. python -m snapbtrex
+    return shutil.which("snapbtrex") or "/usr/local/bin/snapbtrex"
 
 
-def run(ops, pa):
-    """Run the steps selected on the command line, return the exit code.
+def _needs_root(command):
+    if os.geteuid() != 0:
+        log.error(f"snapbtrex {command} has to run as root, e.g. via sudo")
+        return True
+    return False
+
+
+def run_job(ops, job):
+    """Run one job, return True if something failed.
 
     A failed step is logged and the next steps still run, except for a failed
-    snapshot, which stops right away so nothing gets deleted.
+    snapshot, which stops the job right away so nothing gets deleted.
     """
     failed = False
-
-    # 1. Snapshot
-    if pa.snap:
+    if job.subvolume:
         try:
-            ops.snap(path=pa.snap)
+            ops.snap(job.subvolume)
         except RuntimeError as e:
-            log.error("snapshot failed: %s", e)
-            return 1
+            log.error(f"{job.name}: snapshot failed: {e}")
+            return True
 
-    # 2. remote transfer: host and remote dir are needed
-    if pa.remote_host is not None:
+    for target in job.remote:
         try:
-            ops.transfer(
-                pa.remote_host,
-                pa.remote_dir,
-                pa.remote_link,
-                pa.ssh_port,
-                pa.rate_limit,
+            ops.transfer(target)
+        except RuntimeError as e:
+            log.error(
+                f"{job.name}: transfer to {target.destination} "
+                f"({target.name}) failed: {e}"
             )
-            if pa.remote_keep is not None:
-                ops.remotecleandir(
-                    pa.remote_host,
-                    pa.remote_dir,
-                    pa.remote_keep,
-                    pa.ssh_port,
-                )
-        except RuntimeError as e:
-            log.error("transfer to remote host failed: %s", e)
             failed = True
 
-    # 3. Local sync to another path
-    if pa.sync_dir is not None:
+    for target in job.local:
         try:
-            ops.sync_local(pa.sync_dir)
-            if pa.sync_keep is not None:
-                ops.sync_cleandir(pa.sync_dir, pa.sync_keep)
+            ops.sync_local(target)
         except RuntimeError as e:
-            log.error("local sync failed: %s", e)
+            log.error(f"{job.name}: sync to {target.dir} failed: {e}")
             failed = True
 
-    # 4. Cleanup local
-    if pa.target_freespace is not None or pa.target_backups is not None:
+    if job.cleanup:
         try:
-            if pa.keep_backups == DEFAULT_KEEP_BACKUPS:
-                ops.log_local(
-                    f"using default value for --keep-backups: {DEFAULT_KEEP_BACKUPS}"
-                )
-            ops.cleandir(pa)
+            ops.cleandir(job)
         except RuntimeError as e:
-            log.error("cleanup failed: %s", e)
+            log.error(f"{job.name}: cleanup failed: {e}")
             failed = True
     else:
-        ops.log_local("no options for cleaning were passed -> keeping all snapshots")
+        ops.log_local(f"{job.name}: no cleanup targets, keeping all snapshots")
+    return failed
 
+
+def cmd_run(pa, cfg):
+    if not pa.dry_run and _needs_root("run"):
+        return 1
+    unknown = [name for name in pa.jobs if name not in cfg.jobs]
+    if unknown:
+        log.error(f"no [snapshot.{unknown[0]}] in {cfg.path}")
+        return 1
+    if not cfg.jobs:
+        log.warning(f"no [snapshot.NAME] in {cfg.path}, nothing to do")
+    failed = False
+    for job in cfg.jobs.values():
+        if pa.jobs and job.name not in pa.jobs:
+            continue
+        log.info(f"## {job.name} ##")
+        ops = DryOperations(job.dir) if pa.dry_run else Operations(job.dir)
+        failed |= run_job(ops, job)
     return 1 if failed else 0
+
+
+def _receive_table(pa, cfg):
+    rcv = cfg.receive.get(pa.name)
+    if rcv is None:
+        log.error(f"no [receive.{pa.name}] in {cfg.path}")
+    return rcv
+
+
+def cmd_receive(pa, cfg):
+    if _needs_root("receive"):
+        return 1
+    rcv = _receive_table(pa, cfg)
+    if rcv is None:
+        return 1
+    try:
+        Operations().receive(rcv)
+    except RuntimeError as e:
+        log.error(f"receive {rcv.name} failed: {e}")
+        return 1
+    return 0
+
+
+def cmd_list(pa, cfg):
+    rcv = _receive_table(pa, cfg)
+    if rcv is None:
+        return 1
+    try:
+        snaps = sorted(Operations().listdir_path(rcv.dir))
+    except OSError as e:
+        log.error(f"cannot list {rcv.dir}: {e.strerror}")
+        return 1
+    for snap in snaps:
+        print(snap)
+    return 0
+
+
+def cmd_check(pa, cfg):
+    exe = _executable()
+    user = os.environ.get("SUDO_USER") or getpass.getuser()
+    if user == "root":
+        user = "snapbtr"
+    print(f"{cfg.path}: OK")
+    for job in cfg.jobs.values():
+        print(f"\n[snapshot.{job.name}] snapshots in {job.dir}")
+        if job.subvolume:
+            print(f"  snapshot of {job.subvolume}")
+        if job.cleanup:
+            print(
+                f"  cleanup: target_backups={job.target_backups} "
+                f"target_freespace={job.target_freespace} max_age={job.max_age} "
+                f"keep_backups={job.keep_backups} keep_only_latest={job.keep_latest}"
+            )
+            if (job.target_backups or 0) < job.keep_backups:
+                print(
+                    f"  note: keep_backups={job.keep_backups} is the lower bound, "
+                    "fewer snapshots are never left"
+                )
+        for t in job.remote:
+            ssh = Operations.ssh_args(
+                t, *Operations.remote_snapbtrex(t, "list", t.name)
+            )
+            print(f"  remote {t.destination}, [receive.{t.name}] there:")
+            print(f"    {shlex.join(ssh)}")
+        for t in job.local:
+            print(f"  local {t.dir}, keep={t.keep}, link={t.link}")
+    for rcv in cfg.receive.values():
+        print(
+            f"\n[receive.{rcv.name}] into {rcv.dir}, keep={rcv.keep}, link={rcv.link}"
+        )
+
+    print("\nTo let a user run snapbtrex as root, e.g. from cron or via ssh, add")
+    print("with 'sudo visudo -f /etc/sudoers.d/snapbtrex':")
+    print(f"  {user} ALL=(root) NOPASSWD: {exe}")
+    if any(job.remote for job in cfg.jobs.values()):
+        print("\nRemote targets are reached via ssh as root: the key and the known")
+        print("hosts are root's, unless identity_file and ssh_options say otherwise.")
+    if cfg.receive:
+        print(
+            "\nOptional, on this receiving host: limit the sender's key to snapbtrex,"
+        )
+        print("in ~/.ssh/authorized_keys of the user it logs in as:")
+        print(f'  restrict,command="{exe} serve" ssh-ed25519 AAAA... root@sender')
+    return 0
+
+
+def cmd_serve(pa):
+    """Forced command: run 'snapbtrex list|receive NAME' via sudo, nothing
+    else. The sender asks for '[sudo -n] snapbtrex list|receive NAME'."""
+    original = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+    try:
+        words = shlex.split(original)
+    except ValueError:
+        words = []
+    if words[:2] == ["sudo", "-n"]:
+        words = words[2:]
+    elif words[:1] == ["sudo"]:
+        words = words[1:]
+    if (
+        len(words) == 3
+        and os.path.basename(words[0]) == "snapbtrex"
+        and words[1] in ("list", "receive")
+        and NAME.fullmatch(words[2])
+    ):
+        exe = _executable()
+        args = [exe, words[1], words[2]]
+        if os.geteuid() == 0:
+            os.execv(exe, args)
+        os.execvp("sudo", ["sudo", "-n", *args])
+    log.error(f"snapbtrex serve: not allowed: {original!r}")
+    return 1
 
 
 def main(argv=None):
     if argv is None:
         argv = sys.argv[1:]
 
-    parser = build_parser()
+    legacy = [a for a in argv if a.split("=", 1)[0] in LEGACY_OPTIONS]
+    if legacy:
+        print(
+            f"snapbtrex {__version__} reads its settings from a config file "
+            f"(default {DEFAULT_CONFIG}) instead of options like {legacy[0]}, "
+            f"see {README}",
+            file=sys.stderr,
+        )
+        return 2
 
-    # safety net if no arguments are given call for usage
-    if not argv:
-        parser.print_usage()
-        return 0
+    pa = build_parser().parse_args(argv)
+    # stdout of list is read by the sending host
+    to_stderr = pa.command in ("list", "receive", "serve")
+    setup_logging(pa.verbose, sys.stderr if to_stderr else sys.stdout)
 
-    pa = parser.parse_args(argv)
-    setup_logging(pa.verbose)
+    if pa.command == "serve":
+        return cmd_serve(pa)
 
-    if pa.explain:
-        sys.stdout.write(operations.__doc__)
-        return 0
-
-    if pa.path is None:
-        print("Path is missing")
-        parser.print_help()
+    try:
+        if config.via_sudo():
+            config.check_installation()
+        cfg = config.load(pa.config)
+    except ConfigError as e:
+        log.error(str(e))
         return 1
 
-    if (pa.remote_host is None) != (pa.remote_dir is None):
-        print("--remote-host and --remote-dir have to be given together")
-        return 1
-
-    if pa.sudoers:
-        try:
-            sudo = sudoers.sudo_info()
-            for warning in sudoers.warnings(sudo):
-                log.warning("%s", warning)
-            text = sudoers.generate(pa, argv, sudo)
-        except ValueError as e:
-            print(f"Error: {e}")
-            return 1
-        sys.stdout.write(text)
-        return 0
-
-    return run(make_operations(pa), pa)
+    handler = {
+        "run": cmd_run,
+        "receive": cmd_receive,
+        "list": cmd_list,
+        "check": cmd_check,
+    }[pa.command]
+    return handler(pa, cfg)

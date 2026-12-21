@@ -38,25 +38,18 @@
 # IDEA: change to different time format for integration with samba vfs
 # https://www.samba.org/samba/docs/man/manpages/vfs_shadow_copy2.8.html
 
+
 """
-snapbtrex is a small utility that keeps snapshots of btrfs filesystems
-and optionally send it to a remote system.
+The btrfs operations of snapbtrex: snapshots, cleanup, and transfers to
+local and remote targets.
 
-snapbtrex is hosted on GitHub:
-https://github.com/yoshtec/snapbtrex
+snapbtrex keeps snapshots named after their creation time in UTC
+(snapbtrex.operations.DATE_FORMAT). You may manually add or remove
+snapshots as you like.
 
-You can run it regularly (for example in a small script in
-cron.hourly), or once in a while, to maintain an "interesting" (see
-below) set of snapshots (backups). You may manually add or remove
-snapshots as you like, use 'snapbtrex.DATE_FORMAT' (in GMT) as
-snapshot-name.
-
-It will keep at most --target-backups snapshots and ensure that
---target-freespace is available on the file-system by selecting
-snapshots to remove.
-
-Using --keep-backups, you can ensure that at least some backups are
-kept, even if --target-freespace cannot be satisfied.
+The cleanup keeps at most target_backups snapshots and ensures that
+target_freespace is available on the file system by selecting snapshots to
+remove, but always keeps at least keep_backups.
 
 snapbtrex will keep backups with exponentially increasing distance as
 you go back in time. It does this by selecting snapshots to remove as
@@ -73,43 +66,10 @@ while older pairs will have high value if they are far apart.
 The mechanism is completely self-contained, and you can delete any
 snapshot manually.
 
-
-== Transferring Snapshots to Remote Host
-
-snapbtrex uses the btrfs send and receive commands to transfer
-snapshots from a sending host to a receiving host.
-
-Both hosts have to be prepared as in the setup instructions if
-you want to call the script via cronjob.
-
-== Setup instructions
-transfer with backups with ssh
-
-1. create user snapbtr on both systems
---
-  sudo adduser snapbtr
---
-
-2. generate ssh key on snd put public into rcv
---
-  ssh-keygen
-  ssh-copy-id snapbtr@123.45.56.78
---
-
-3. create sudoers files on the sending and the receiving machine
-
-Append --sudoers (and --sudoers-user snapbtr) to the snapbtrex command
-line you want to run: snapbtrex prints the matching sudoers rules for
-both machines and executes nothing. The rules use regular expressions
-and need sudo >= 1.9.10. Install them with:
---
-  sudo visudo -f /etc/sudoers.d/90_snapbtrsnd   (sending machine)
-  sudo visudo -f /etc/sudoers.d/90_snapbtrrcv   (receiving machine)
---
-With older sudo versions or sudo-rs (Ubuntu 25.10 and newer), which does
-not support regular expressions, run snapbtrex as root on the sending
-machine and switch the receiving machine back to the original sudo.
-
+snapbtrex runs as root. Remote targets are reached via ssh, where snapbtrex
+runs again (via sudo): 'snapbtrex list NAME' and 'snapbtrex receive NAME'.
+The receiving host's own configuration decides where NAME goes, how many
+snapshots it keeps and where the link to the newest one is.
 """
 
 import calendar
@@ -137,6 +97,7 @@ LOG_REMOTE = "Remote > "
 LOG_EXEC = "EXEC  >-> "
 LOG_STDERR = "STDERR > "
 LOG_OUTPUT = "OUTPUT > "
+
 
 # bytes copied at once between btrfs send and btrfs receive
 PIPE_CHUNK = 1024 * 1024
@@ -222,7 +183,10 @@ def _sorted_value(dirs):
 
 
 class Operations:
-    def __init__(self, path):
+    """The btrfs commands for the snapshots in path (None on the receiving
+    side). snapbtrex runs as root, so they run without sudo."""
+
+    def __init__(self, path=None):
         self.path = path
 
     def check_call(self, args, dry_safe=False):
@@ -243,7 +207,9 @@ class Operations:
         if p.stdout:
             log.info(LOG_OUTPUT + p.stdout)
         if p.returncode != 0:
-            raise RuntimeError(f"failed {cmd_str}")
+            reason = p.stderr.strip().splitlines()
+            detail = reason[-1] if reason else f"exit code {p.returncode}"
+            raise RuntimeError(f"failed {cmd_str}: {detail}")
         return p.stdout
 
     @staticmethod
@@ -324,25 +290,157 @@ class Operations:
             )
         return total
 
+    # --- remote targets ---
+
     @staticmethod
-    def ssh_args(receiver, ssh_port, *remote_cmd):
-        """ssh command running remote_cmd on receiver, quoted for its shell"""
+    def ssh_args(target, *remote_cmd):
+        """ssh command running remote_cmd on target (a RemoteTarget), quoted
+        for the remote shell"""
         # BatchMode: fail instead of waiting for a password (e.g. in cron)
-        return [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-p",
-            ssh_port,
-            receiver,
-            shlex.join(remote_cmd),
-        ]
+        args = ["ssh", "-o", "BatchMode=yes"]
+        if target.identity_file:
+            args += ["-o", "IdentitiesOnly=yes", "-i", target.identity_file]
+        for option in target.ssh_options:
+            args += ["-o", option]
+        args += ["-p", str(target.port), target.destination, shlex.join(remote_cmd)]
+        return args
+
+    @staticmethod
+    def remote_snapbtrex(target, *args):
+        """snapbtrex on target, via sudo unless logging in as root"""
+        cmd = [target.remote_command, *args]
+        return ["sudo", "-n", *cmd] if target.sudo else cmd
+
+    def remote_list(self, target):
+        """Snapshots target has already received"""
+        self.log_remote(f"list snapshots of {target.name} on {target.destination}")
+        args = self.ssh_args(
+            target, *self.remote_snapbtrex(target, "list", target.name)
+        )
+        output = self.check_call(args, dry_safe=True)
+        return [d for d in output.splitlines() if timef(d)]
+
+    def transfer(self, target):
+        """Send the snapshots target does not have yet"""
+        receive = self.ssh_args(
+            target, *self.remote_snapbtrex(target, "receive", target.name)
+        )
+        self.send_missing(self.remote_list(target), receive, target.rate_limit)
+
+    # --- local targets ---
+
+    def sync_local(self, target):
+        """Copy the snapshots target (a LocalTarget) does not have yet, then
+        link and clean up there"""
+        self.log_local(f"sync to {target.dir}")
+        self.send_missing(
+            self.listdir_path(target.dir),
+            ["btrfs", "receive", target.dir],
+            into=target.dir,
+        )
+        self.finish(target.dir, target.keep, target.link)
+
+    def send_missing(self, target_snaps, receive_args, rate_limit=0, into=None):
+        """Send the snapshots newer than the newest one both sides have, each
+        with its predecessor as parent, or all if there is none in common.
+        into: local directory the snapshots are received in"""
+        local_snaps = sorted(self.listdir())
+        common = set(target_snaps).intersection(local_snaps)
+        parent = max(common) if common else None
+        if parent is not None:
+            self.log_local(f"newest snapshot on both sides: {parent}")
+        for snap in local_snaps:
+            if parent is None or snap > parent:
+                with self.received(into) if into else contextlib.nullcontext():
+                    self.send(snap, parent, receive_args, rate_limit)
+                parent = snap
+
+    def send(self, snap, parent, receive_args, rate_limit=0):
+        args = ["btrfs", "send"]
+        if parent is None:
+            self.log_local(f"send {snap} without parent")
+        else:
+            self.log_local(f"send {snap} with parent {parent}")
+            args += ["-p", os.path.join(self.path, parent)]
+        args.append(os.path.join(self.path, snap))
+        self.pipe(args, receive_args, rate_limit)
+
+    # --- receiving side ---
+
+    def receive(self, rcv):
+        """Receive one snapshot from stdin into rcv (a Receive), then link and
+        clean up"""
+        self.log_local(f"receive {rcv.name} into {rcv.dir}")
+        with self.received(rcv.dir):
+            self.check_call(["btrfs", "receive", rcv.dir])
+        self.finish(rcv.dir, rcv.keep, rcv.link)
+
+    @contextlib.contextmanager
+    def received(self, dir):
+        """Check what a btrfs receive into dir left behind: on failure delete
+        the incomplete snapshot, which would be taken for a parent later on"""
+        before = set(os.listdir(dir))
+        try:
+            yield
+        except RuntimeError:
+            for name in sorted(set(os.listdir(dir)) - before):
+                if timef(name):
+                    log.warning(f"deleting incomplete snapshot {name} in {dir}")
+                    with contextlib.suppress(RuntimeError):
+                        self.unsnapx(os.path.join(dir, name))
+            raise
+        others = sorted(n for n in set(os.listdir(dir)) - before if not timef(n))
+        if others:
+            raise RuntimeError(
+                f"received {', '.join(others)} in {dir}, not a snapshot name"
+            )
+
+    def finish(self, dir, keep=None, link=None):
+        """Link to the newest snapshot in dir, then thin out to keep"""
+        if link is not None:
+            self.link_latest(dir, link)
+        if keep is not None:
+            self.thin_out(dir, keep)
+
+    def link_latest(self, dir, link):
+        snaps = sorted(self.listdir_path(dir))
+        if snaps:
+            target = os.path.join(dir, snaps[-1])
+            self.log_local(f"link {link} -> {target}")
+            self.symlink(target, link)
+
+    @staticmethod
+    def symlink(target, link):
+        """Point the symbolic link link to target, atomically"""
+        if os.path.lexists(link) and not os.path.islink(link):
+            raise RuntimeError(f"{link} exists and is not a symbolic link")
+        tmp = os.path.join(os.path.dirname(link), f".{os.path.basename(link)}.new")
+        try:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp)
+            os.symlink(target, tmp)
+            os.replace(tmp, link)
+        except OSError as e:
+            raise RuntimeError(f"cannot link {link} to {target}: {e}") from e
+
+    def thin_out(self, dir, keep):
+        """Delete snapshots in dir until keep are left, chosen like the
+        cleanup does; the newest one always stays"""
+        snaps = sorted(self.listdir_path(dir))
+        if len(snaps) <= keep:
+            self.log_local(f"{len(snaps)} snapshots in {dir}, keeping {keep}")
+            return
+        count = len(snaps) - keep
+        self.log_local(f"deleting {count} of {len(snaps)} snapshots in {dir}")
+        for name in itertools.islice(sorted_value(snaps), count):
+            self.unsnapx(os.path.join(dir, name))
+
+    # --- snapshots of this job ---
 
     def sync(self, dir):
         # syncing to be sure the operation is on the disc
         log.info(f"{LOG_LOCAL} sync filesystem {dir}")
-        args = ["sudo", "btrfs", "filesystem", "sync", dir]
-        self.check_call(args)
+        self.check_call(["btrfs", "filesystem", "sync", dir])
         log.info(f"{LOG_LOCAL} done sync filesystem {dir}")
 
     def unsnap(self, dir):
@@ -350,8 +448,7 @@ class Operations:
 
     def unsnapx(self, dir):
         log.info(f"{LOG_LOCAL} remove snapshot {dir}")
-        args = ["sudo", "btrfs", "subvolume", "delete", dir]
-        self.check_call(args)
+        self.check_call(["btrfs", "subvolume", "delete", dir])
         log.info(f"{LOG_LOCAL} done remove snapshot {dir}")
 
     def freespace(self):
@@ -363,27 +460,19 @@ class Operations:
         return st.f_bavail * st.f_bsize
 
     def listdir(self):
-        return [d for d in os.listdir(self.path) if timef(d)]
+        return self.listdir_path(self.path)
 
     def listdir_path(self, target_path):
         return [d for d in os.listdir(target_path) if timef(d)]
 
-    def listremote_dir(self, receiver, receiver_path, ssh_port):
-        log.info(f"{LOG_REMOTE} list remote files host={receiver}, dir={receiver_path}")
-        args = self.ssh_args(receiver, ssh_port, "ls", "-1", receiver_path)
-        return [
-            d for d in self.check_call(args, dry_safe=True).splitlines() if timef(d)
-        ]
-
-    def snap(self, path):
-        # yt: changed to readonly snapshots
+    def snap(self, subvolume):
+        """Take a read-only snapshot of subvolume, named after the time"""
         newdir = os.path.join(self.path, self.datestamp())
-        log.info(f"{LOG_LOCAL} snapshotting path={path} to newdir={newdir}")
-        args = ["sudo", "btrfs", "subvolume", "snapshot", "-r", path, newdir]
-        self.check_call(args)
-        self.sync(self.path)  # yt: make sure the new snap is on the disk
+        log.info(f"{LOG_LOCAL} snapshotting {subvolume} to {newdir}")
+        self.check_call(["btrfs", "subvolume", "snapshot", "-r", subvolume, newdir])
+        self.sync(self.path)  # make sure the new snapshot is on the disk
         log.info(LOG_LOCAL + "done snapshotting")
-        return newdir  # yt: return the latest snapshot
+        return newdir
 
     @staticmethod
     def datestamp(secs=None):
@@ -396,96 +485,6 @@ class Operations:
     @staticmethod
     def log_remote(message: str):
         log.info(LOG_REMOTE + message)
-
-    def send_single(self, snap, receiver, receiver_path, ssh_port, rate_limit):
-        self.log_remote(
-            f"send single snapshot={snap} from path={self.path} to host={receiver} path={receiver_path}"
-        )
-        self.pipe(
-            ["sudo", "btrfs", "send", os.path.join(self.path, snap)],
-            self.ssh_args(
-                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
-            ),
-            rate_limit,
-        )
-
-    def send_withparent(
-        self, parent_snap, snap, receiver, receiver_path, ssh_port, rate_limit
-    ):
-        self.log_remote(
-            f"send snapshot={snap} from path={self.path} with parent={parent_snap}"
-            f"to host={receiver} path={receiver_path}"
-        )
-        self.pipe(
-            [
-                "sudo",
-                "btrfs",
-                "send",
-                "-p",
-                os.path.join(self.path, parent_snap),
-                os.path.join(self.path, snap),
-            ],
-            self.ssh_args(
-                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
-            ),
-            rate_limit,
-        )
-        self.log_remote("finished sending snapshot")
-
-    def link_current(self, receiver, receiver_path, snap, link_target, ssh_port):
-        self.log_remote(
-            f"linking current snapshot host={receiver} path={receiver_path} snap={snap} link={link_target}"
-        )
-        args = self.ssh_args(
-            receiver,
-            ssh_port,
-            "sudo",
-            "ln",
-            "-sfn",
-            os.path.join(receiver_path, snap),
-            link_target,
-        )
-        self.check_call(args)
-
-    def remote_unsnap(self, receiver, receiver_path, dir, ssh_port):
-        self.log_remote(
-            f"delete snapshot {dir} from host={receiver} path={receiver_path}"
-        )
-        args = self.ssh_args(
-            receiver,
-            ssh_port,
-            "sudo",
-            "btrfs",
-            "subvolume",
-            "delete",
-            os.path.join(receiver_path, dir),
-        )
-        self.check_call(args)
-        log.info(LOG_REMOTE + "deleted")
-
-    def sync_single(self, snap, target):
-        self.log_local(f"sync single snapshot={snap} to={target}")
-        self.pipe(
-            ["sudo", "btrfs", "send", os.path.join(self.path, snap)],
-            ["sudo", "btrfs", "receive", target],
-        )
-
-    def sync_withparent(self, parent_snap, snap, target_path):
-        self.log_local(
-            f"send snapshot={snap} from={self.path} with parent={parent_snap} to path={target_path}"
-        )
-        self.pipe(
-            [
-                "sudo",
-                "btrfs",
-                "send",
-                "-v",
-                "-p",
-                os.path.join(self.path, parent_snap),
-                os.path.join(self.path, snap),
-            ],
-            ["sudo", "btrfs", "receive", "-v", target_path],
-        )
 
     def cleandir(self, targets):
         """Perform actual cleanup of using 'operations' until 'targets' are met"""
@@ -576,137 +575,11 @@ class Operations:
             else:
                 self.unsnap(next_del)
 
-    def transfer(self, target_host, target_dir, link_dir, ssh_port, rate_limit):
-        """Transfer snapshots to remote host"""
-
-        # find out what kind of snapshots exist on the remote host
-        targetsnaps = set(self.listremote_dir(target_host, target_dir, ssh_port))
-        localsnaps = set(self.listdir())
-
-        if len(localsnaps) == 0:
-            # nothing to do here, no snaps here
-            return
-
-        parents = targetsnaps.intersection(localsnaps)
-
-        # no parent exists so
-        if len(parents) == 0:
-            # start transferring the oldest snapshot
-            # by that snapbtrex will transfer all snapshots that have been created
-            self.send_single(
-                min(localsnaps), target_host, target_dir, ssh_port, rate_limit
-            )
-            parents.add(min(localsnaps))
-
-        # parent existing, use the latest as parent
-        max_parent = max(parents)
-        parent = max_parent
-
-        self.log_remote(f"last possible parent = {max_parent}")
-
-        for s in sorted(localsnaps):
-            if s > max_parent:
-                self.log_remote(f"transfer: parent={parent} snap={s}")
-                self.send_withparent(
-                    parent, s, target_host, target_dir, ssh_port, rate_limit
-                )
-                if link_dir is not None:
-                    self.link_current(target_host, target_dir, s, link_dir, ssh_port)
-                # advance one step
-                parent = s
-
-    def remotecleandir(self, target_host, target_dir, remote_keep, ssh_port):
-        """Perform remote cleanup using 'operations' until exactly remote_keep backups are left"""
-
-        if remote_keep is not None:
-            dirs = sorted(
-                self.listremote_dir(
-                    receiver=target_host, receiver_path=target_dir, ssh_port=ssh_port
-                )
-            )
-            dirs_len = len(dirs)
-            if dirs_len <= remote_keep or remote_keep <= 0:
-                self.log_remote(
-                    f"No remote directories to clean, currently {dirs_len} remote backups, should keep {remote_keep}"
-                )
-            else:
-                delete_dirs = sorted_value(dirs)
-                del_count = dirs_len - remote_keep
-                self.log_remote(
-                    f"about to remove {del_count} of out of {dirs_len} backups, keeping {remote_keep}"
-                )
-                for del_dir in itertools.islice(delete_dirs, del_count):
-                    if del_dir is None:
-                        self.log_remote("No more backups left")
-                        break
-                    else:
-                        self.remote_unsnap(target_host, target_dir, del_dir, ssh_port)
-
-    def sync_local(self, sync_dir):
-        """Transfer snapshots to local target"""
-
-        # find out what kind of snapshots exist on the remote host
-        targetsnaps = set(self.listdir_path(sync_dir))
-        localsnaps = set(self.listdir())
-
-        if len(localsnaps) == 0:
-            # nothing to do here, no snaps here
-            return
-
-        parents = targetsnaps.intersection(localsnaps)
-
-        # no parent exists so
-        if len(parents) == 0:
-            # start transferring the oldest snapshot
-            # by that snapbtrex will transfer all snapshots that have been created
-            self.sync_single(min(localsnaps), sync_dir)
-            parents.add(min(localsnaps))
-
-        # parent existing, use the latest as parent
-        max_parent = max(parents)
-        parent = max_parent
-
-        self.log_local(f"Sync: last possible parent = {max_parent}")
-
-        for s in sorted(localsnaps):
-            if s > max_parent:
-                self.log_local(f"transfer: parent={parent} snap={s}")
-                self.sync_withparent(parent, s, sync_dir)
-                # if link_dir is not None:
-                #    operations.link_current(target_host, target_dir, s, link_dir, ssh_port)
-                parent = s
-
-    def sync_cleandir(self, target_dir, sync_keep):
-        """Perform local sync cleanup using 'operations' until exactly sync_keep backups are left"""
-
-        if sync_keep is not None:
-            dirs = sorted(self.listdir_path(target_dir))
-            dirs_len = len(dirs)
-            if dirs_len <= sync_keep or sync_keep <= 0:
-                self.log_local(
-                    f"No synced directories to clean, currently {dirs_len} synced backups, should keep {sync_keep}"
-                )
-            else:
-                delete_dirs = sorted_value(dirs)
-                del_count = dirs_len - sync_keep
-                self.log_local(
-                    f"about to remove sync {del_count} of out of {dirs_len} synced backups, keeping {sync_keep}"
-                )
-                for del_dir in itertools.islice(delete_dirs, del_count):
-                    self.log_local("removing: ")
-                    if del_dir is None:
-                        self.log_local("No more synced backups left")
-                        break
-                    else:
-                        self.unsnapx(os.path.join(target_dir, del_dir))
-
 
 class DryOperations(Operations):
-    """
-    DryOperations is a subclass of Operations that simulates operations without making changes
-    """
+    """Only logs the commands that would change something"""
 
-    def __init__(self, path):
+    def __init__(self, path=None):
         super().__init__(path=path)
         self.dirs = None
 
@@ -722,6 +595,14 @@ class DryOperations(Operations):
         parse_rate(rate_limit)
         log.info(f"{LOG_EXEC}{' '.join(send_args)} | {' '.join(receive_args)}")
 
+    @contextlib.contextmanager
+    def received(self, dir):
+        yield
+
+    @staticmethod
+    def symlink(target, link):
+        log.info(f"{LOG_EXEC}ln -sfn {target} {link}")
+
     # added to simulate also the deletion of snapshots
     def listdir(self):
         if self.dirs is None:
@@ -734,25 +615,20 @@ class DryOperations(Operations):
 
 
 class FakeOperations(DryOperations):
+    """For tests: snapshots and free space only exist in memory"""
+
     def __init__(self, path, dirs=None, space=None, snap_space=None):
         super().__init__(path=path)
-        if dirs is None:
-            dirs = {}
-        if space is None:
-            space = 0
-        self.dirs = dirs
-        self.space = space
-        if snap_space is None:
-            snap_space = 1
-        self.snap_space = snap_space
+        self.dirs = {} if dirs is None else dirs
+        self.space = 0 if space is None else space
+        self.snap_space = 1 if snap_space is None else snap_space
 
-    def snap(self, path):
+    def snap(self, subvolume):
         self.dirs[self.datestamp()] = self.snap_space
-        Operations.snap(self, path)
+        return Operations.snap(self, subvolume)
 
     def unsnap(self, dir):
-        v = self.dirs[dir]
-        self.space += v
+        self.space += self.dirs[dir]
         Operations.unsnap(self, dir)
         del self.dirs[dir]
 
@@ -765,14 +641,14 @@ class FakeOperations(DryOperations):
         log.info(f"listdir_path() values={dirs}")
         return dirs
 
-    def listremote_dir(self, receiver, receiver_path, ssh_port):
+    def remote_list(self, target):
         dirs = [
             "20101201-030000",
             "20101201-040000",
             "20101201-050000",
             "20101201-070000",
         ]
-        log.info(f"listremotedir() r={receiver}, rp={receiver_path}, values={dirs}")
+        log.info(f"remote_list() {target.destination} {target.name}: {dirs}")
         return dirs
 
     def freespace(self):

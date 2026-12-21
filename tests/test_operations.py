@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: BSD-2-Clause
+import contextlib
 import os
+import tempfile
 import time
 import types
 import unittest
 import unittest.mock
 
+from snapbtrex.config import LocalTarget, Receive, RemoteTarget
 from snapbtrex.operations import FakeOperations, Operations, timef, timestamp
 
 
@@ -38,12 +41,6 @@ class TestSnapshotNames(unittest.TestCase):
         names = ["20240101-120000", "lost+found", "notes.txt"]
         with unittest.mock.patch("os.listdir", return_value=names):
             self.assertEqual(ops.listdir(), ["20240101-120000"])
-
-    def test_ssh_batch_mode(self):
-        args = Operations.ssh_args("host", "22", "ls", "-1", "/a b")
-        self.assertEqual(
-            args, ["ssh", "-o", "BatchMode=yes", "-p", "22", "host", "ls -1 '/a b'"]
-        )
 
 
 def snapshots(count, start=1700000000, step=3600):
@@ -94,6 +91,208 @@ class TestCleanup(unittest.TestCase):
         dirs = snapshots(10)
         left = cleanup(dirs, target_backups=2, keep_backups=5)
         self.assertEqual(len(left), 5)
+
+
+A, B, C, D = (f"2024010{i}-000000" for i in range(1, 5))
+
+
+class Recorder(Operations):
+    """Records commands; local snapshots in a list, remote ones answer list"""
+
+    def __init__(self, local=(), remote=(), on_receive=None):
+        super().__init__(path="/snaps")
+        self.local = list(local)
+        self.remote = list(remote)
+        self.on_receive = on_receive
+        self.calls = []
+
+    def listdir(self):
+        return list(self.local)
+
+    def check_call(self, args, dry_safe=False):
+        self.calls.append(args)
+        if args[0] == "ssh" and " list " in args[-1]:
+            return "\n".join([*self.remote, "lost+found", "some log line"])
+        if args[:2] == ["btrfs", "receive"] and self.on_receive:
+            self.on_receive()
+        return ""
+
+    def pipe(self, send_args, receive_args, rate_limit=0):
+        self.calls.append((send_args, receive_args, rate_limit))
+        if self.on_receive:
+            self.on_receive()
+
+    def sends(self):
+        """(snapshot, parent) of each btrfs send"""
+        out = []
+        for call in self.calls:
+            if isinstance(call, tuple):
+                send = call[0]
+                parent = send[send.index("-p") + 1] if "-p" in send else None
+                out.append(
+                    (os.path.basename(send[-1]), parent and os.path.basename(parent))
+                )
+        return out
+
+
+class TestRemote(unittest.TestCase):
+    target = RemoteTarget(host="h", name="home", user="snapbtr", rate_limit=1000)
+
+    def test_ssh_args(self):
+        self.assertEqual(
+            Operations.ssh_args(RemoteTarget(host="h", name="x"), "ls", "/a b"),
+            ["ssh", "-o", "BatchMode=yes", "-p", "22", "h", "ls '/a b'"],
+        )
+        target = RemoteTarget(
+            host="h",
+            name="x",
+            user="u",
+            port=2222,
+            identity_file="/k",
+            ssh_options=("A=1", "B=2"),
+        )
+        self.assertEqual(
+            Operations.ssh_args(target, "x"),
+            [
+                "ssh",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "IdentitiesOnly=yes",
+                "-i",
+                "/k",
+                "-o",
+                "A=1",
+                "-o",
+                "B=2",
+                "-p",
+                "2222",
+                "u@h",
+                "x",
+            ],
+        )
+
+    def test_remote_snapbtrex(self):
+        self.assertEqual(
+            Operations.remote_snapbtrex(self.target, "list", "home"),
+            ["sudo", "-n", "snapbtrex", "list", "home"],
+        )
+        root = RemoteTarget(host="h", name="home", user="root", remote_command="/x")
+        self.assertEqual(
+            Operations.remote_snapbtrex(root, "list", "home"), ["/x", "list", "home"]
+        )
+
+    def test_remote_list_skips_other_lines(self):
+        ops = Recorder(remote=[A, B])
+        self.assertEqual(ops.remote_list(self.target), [A, B])
+        self.assertEqual(ops.calls[0][-1], "sudo -n snapbtrex list home")
+
+    def test_transfer_from_newest_common(self):
+        ops = Recorder(local=[A, B, C, D], remote=[A, B])
+        ops.transfer(self.target)
+        self.assertEqual(ops.sends(), [(C, B), (D, C)])
+        _, receive, rate = ops.calls[-1]
+        self.assertEqual(receive[-2:], ["snapbtr@h", "sudo -n snapbtrex receive home"])
+        self.assertEqual(rate, 1000)
+
+    def test_transfer_without_common(self):
+        ops = Recorder(local=[A, B, C], remote=[])
+        ops.transfer(self.target)
+        self.assertEqual(ops.sends(), [(A, None), (B, A), (C, B)])
+
+    def test_transfer_nothing_new(self):
+        ops = Recorder(local=[A, B], remote=[A, B, C])
+        ops.transfer(self.target)
+        self.assertEqual(ops.sends(), [])
+
+
+class TestReceiving(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.join(tmp.name, "backup")
+        self.link = os.path.join(tmp.name, "current")
+        os.mkdir(self.dir)
+
+    def have(self, *names):
+        for name in names:
+            os.mkdir(os.path.join(self.dir, name))
+
+    def deleted(self, ops):
+        return [
+            os.path.basename(c[-1])
+            for c in ops.calls
+            if isinstance(c, list) and c[:3] == ["btrfs", "subvolume", "delete"]
+        ]
+
+    def test_sync_local(self):
+        self.have(A)
+        ops = Recorder(local=[A, B, C], on_receive=lambda: self.have(*self.next()))
+        self.pending = [B, C]
+        ops.sync_local(LocalTarget(self.dir, keep=2, link=self.link))
+        self.assertEqual(ops.sends(), [(B, A), (C, B)])
+        self.assertEqual(ops.calls[0][1], ["btrfs", "receive", self.dir])
+        self.assertEqual(os.readlink(self.link), os.path.join(self.dir, C))
+        # the scoring thins out the middle, the newest always stays
+        self.assertEqual(self.deleted(ops), [B])
+
+    def next(self):
+        return [self.pending.pop(0)]
+
+    def test_receive(self):
+        self.have(A, B)
+        ops = Recorder(on_receive=lambda: self.have(C))
+        ops.receive(Receive("home", self.dir, keep=2, link=self.link))
+        self.assertEqual(ops.calls[0], ["btrfs", "receive", self.dir])
+        self.assertEqual(os.readlink(self.link), os.path.join(self.dir, C))
+        self.assertEqual(len(self.deleted(ops)), 1)
+        self.assertNotIn(C, self.deleted(ops))
+
+    def test_failed_receive_deletes_incomplete_snapshot(self):
+        self.have(A)
+
+        def fail():
+            self.have(B)
+            raise RuntimeError("broken stream")
+
+        ops = Recorder(on_receive=fail)
+        with self.assertRaisesRegex(RuntimeError, "broken stream"):
+            ops.receive(Receive("home", self.dir, link=self.link))
+        self.assertEqual(self.deleted(ops), [B])
+        self.assertFalse(os.path.lexists(self.link))
+
+    def test_receive_other_name(self):
+        ops = Recorder(on_receive=lambda: self.have("etc"))
+        with self.assertRaisesRegex(RuntimeError, "etc in .* not a snapshot name"):
+            ops.receive(Receive("home", self.dir))
+
+    def test_thin_out_keeps_newest(self):
+        self.have(A, B, C, D)
+        ops = Recorder()
+        ops.thin_out(self.dir, 1)
+        self.assertEqual(sorted(self.deleted(ops)), [A, B, C])
+
+    def test_symlink(self):
+        Operations.symlink("/a", self.link)
+        Operations.symlink("/b", self.link)
+        self.assertEqual(os.readlink(self.link), "/b")
+        self.assertEqual(
+            sorted(os.listdir(os.path.dirname(self.link))), ["backup", "current"]
+        )
+        for existing in (self.dir, __file__):
+            with (
+                self.subTest(existing=existing),
+                self.assertRaisesRegex(RuntimeError, "not a symbolic link"),
+            ):
+                Operations.symlink("/a", existing)
+
+    def test_dry_run_changes_nothing(self):
+        self.have(A)
+        ops = FakeOperations(path="/snaps", dirs={A: 1, B: 1})
+        with contextlib.redirect_stdout(None):
+            ops.sync_local(LocalTarget(self.dir, keep=1, link=self.link))
+        self.assertFalse(os.path.lexists(self.link))
+        self.assertEqual(os.listdir(self.dir), [A])
 
 
 if __name__ == "__main__":
