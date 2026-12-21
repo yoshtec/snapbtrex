@@ -30,8 +30,7 @@ test_ok() {
 }
 
 test_equal() {
-  if [ "$1" -eq "$2" ]
-  then
+  if [ "$1" -eq "$2" ]; then
     test_ok "$1" "$2" "$3"
   else
     test_error "$1" "$2" "$3"
@@ -56,7 +55,7 @@ setup_btrfs() {
 
 }
 
-cleanup_btrfs (){
+cleanup_btrfs() {
   umount "$LMNT"
   rmdir "$LMNT"
   rm -f $LIMG "$LMNT-current"
@@ -78,8 +77,7 @@ count() {
   find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' | wc -l
 }
 
-
-test_local_sync(){
+test_local_sync() {
   config "target_backups = 10" \
     "[[snapshot.test.local]]" "dir = \"$SYNC\"" "keep = 5" "link = \"$LMNT-current\""
   snapbtrex --config "$CONFIG" check
@@ -89,8 +87,7 @@ test_local_sync(){
   test_equal "$?" 0 "dry run"
   test_equal "$(count "$SNAPSHOT")" 0 "dry run takes no snapshot"
 
-  for i in {1..20}
-  do
+  for i in {1..20}; do
     snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
@@ -100,8 +97,7 @@ test_local_sync(){
   test_equal "$(count "$SYNC")" 5 "Sync keep"
 
   NEWEST="$SYNC/$(find "$SNAPSHOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tail -1)"
-  if [ "$(readlink "$LMNT-current")" = "$NEWEST" ]
-  then
+  if [ "$(readlink "$LMNT-current")" = "$NEWEST" ]; then
     test_ok "$(readlink "$LMNT-current")" "$NEWEST" "link to the newest synced snapshot"
   else
     test_error "$(readlink "$LMNT-current")" "$NEWEST" "link to the newest synced snapshot"
@@ -110,10 +106,9 @@ test_local_sync(){
   test_equal "$?" 0 "synced content"
 }
 
-test_local_latest(){
+test_local_latest() {
   config "target_backups = 10" "keep_only_latest = true"
-  for i in {1..5}
-  do
+  for i in {1..5}; do
     snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
@@ -123,9 +118,7 @@ test_local_latest(){
   echo "First snapshots:"
   echo "$FIRST"
 
-
-  for i in {1..10}
-  do
+  for i in {1..10}; do
     snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
@@ -142,10 +135,9 @@ test_local_latest(){
   test_equal "$count" 0 "keep latest"
 }
 
-test_local_size(){
+test_local_size() {
   config 'target_freespace = "15M"' "keep_backups = 1"
-  for i in {1..15}
-  do
+  for i in {1..15}; do
     head -c "${i}M" </dev/urandom >"$SUBVOLUME/randomfile.file"
     test_equal "$?" 0 "Run: $i adding bigger file"
     snapbtrex --config "$CONFIG" run --verbose
@@ -155,7 +147,7 @@ test_local_size(){
   done
 }
 
-test_untrusted_config(){
+test_untrusted_config() {
   # a config others can change is refused as root
   config "target_backups = 10"
   chmod o+w "$CONFIG"
@@ -166,9 +158,9 @@ test_untrusted_config(){
 }
 
 show_size() {
-    df -h "$1"
-    btrfs filesystem df "$1"
-    python3 -c "import os; x=os.statvfs('$1'); print(x); print('size =' ,x.f_bsize*x.f_blocks, round(x.f_bsize*x.f_blocks/(1024**2),2) ); print('free =', x.f_bsize*x.f_bfree, round(x.f_bsize*x.f_bfree/(1024**2),2) , x.f_bfree/x.f_blocks); print('avail=', x.f_bsize*x.f_bavail, round(x.f_bsize*x.f_bavail/(1024**2),2), x.f_bavail/x.f_blocks);"
+  df -h "$1"
+  btrfs filesystem df "$1"
+  python3 -c "import os; x=os.statvfs('$1'); print(x); print('size =' ,x.f_bsize*x.f_blocks, round(x.f_bsize*x.f_blocks/(1024**2),2) ); print('free =', x.f_bsize*x.f_bfree, round(x.f_bsize*x.f_bfree/(1024**2),2) , x.f_bfree/x.f_blocks); print('avail=', x.f_bsize*x.f_bavail, round(x.f_bsize*x.f_bavail/(1024**2),2), x.f_bavail/x.f_blocks);"
 }
 
 ####
@@ -176,7 +168,7 @@ show_size() {
 ####
 
 # exit with error if not run as root
-if [[ $(id -u) -ne 0 ]] ; then
+if [[ $(id -u) -ne 0 ]]; then
   test_error "$(id -u)" 0 "running as root"
   echo "testing needs privileged access to btrfs filesystem actions. please run as root"
   exit $RESULT
@@ -207,4 +199,3 @@ cleanup_btrfs
 
 rm -rf "$CONFIG_DIR"
 exit $RESULT
-

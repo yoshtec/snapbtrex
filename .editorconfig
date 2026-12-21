@@ -1,0 +1,6 @@
+# https://editorconfig.org, also read by shfmt (super-linter's SHELL_SHFMT)
+root = true
+
+[*.sh]
+indent_style = space
+indent_size = 2
