@@ -132,3 +132,4 @@ dmypy.json
 
 btrfs.test.local
 local.test.img
+/uv.lock

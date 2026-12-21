@@ -4,36 +4,6 @@
 # Author: Helge Jensen <hej@actua.dk>
 # Author: Jonas von Malottki (yt) <yoshtec@gmx.net>
 #
-# Version history:
-#
-# 20150831 1.1 (yt)
-# * made snapshots default to readonly
-# * added EXEC as Keyword to find out on verbose what is actually executed
-#
-# 20160515 1.2 (yt)
-# * remote linking to latest transferred snapshot
-# * logging improvements
-#
-# 20160516 1.3 (yt)
-# * remote deleting of snapshots
-#
-# 20160527 1.4 (yt)
-# * Allowing just taking a snapshot without cleanup
-#
-# 20171202 1.5 (yt)
-# * Local syncing of snapshots
-# * Dry run mode
-#
-# 20171223 1.6 (yt)
-# * Error handling
-#
-# 20180419 1.7 (yt)
-# * Added --keep-only-latest modifier
-# * --dry-run should not exit on deletion anymore
-#
-# 20191124 1.8 (yt)
-# * fixed --sync-keep
-#
 #
 # IDEA: change to different time format for integration with samba vfs
 # https://www.samba.org/samba/docs/man/manpages/vfs_shadow_copy2.8.html
