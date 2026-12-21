@@ -29,7 +29,6 @@ def args(**kw):
         "sync_dir": SYNC_DIR,
         "sync_keep": 2,
         "sudoers_user": "snapbtr",
-        "remote_helper": None,
         "dry_run": False,
         "test": False,
     }
@@ -184,6 +183,30 @@ class TestSudoers(unittest.TestCase):
         )
         self.assertRegex(text, r"\nlocal ALL=.*\^subvolume snapshot")
         self.assertRegex(text, r"\nremote ALL=.*\^receive ")
+
+
+class TestSudoRs(unittest.TestCase):
+    def test_parse_version(self):
+        self.assertEqual(
+            sudoers.parse_sudo_version(
+                "Sudo version 1.9.15p5\nSudoers policy plugin version 1.9.15p5\n"
+            ),
+            ("sudo", (1, 9, 15)),
+        )
+        self.assertEqual(
+            sudoers.parse_sudo_version("sudo-rs 0.2.8\n"), ("sudo-rs", (0, 2, 8))
+        )
+        self.assertIsNone(sudoers.parse_sudo_version(""))
+
+    def test_warnings(self):
+        self.assertEqual(sudoers.warnings(None), [])
+        self.assertEqual(sudoers.warnings(("sudo", (1, 9, 15))), [])
+        self.assertIn("1.9.10", sudoers.warnings(("sudo", (1, 8, 31)))[0])
+        rs = sudoers.warnings(("sudo-rs", (0, 2, 8)))
+        self.assertIn("sudo-rs", rs[0])
+        self.assertIn("update-alternatives", rs[0])
+        text = sudoers.generate(args(), ["--sudoers"], ("sudo-rs", (0, 2, 8)))
+        self.assertIn("# WARNING: local sudo is sudo-rs", text)
 
 
 if __name__ == "__main__":

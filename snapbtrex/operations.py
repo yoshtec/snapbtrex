@@ -108,10 +108,7 @@ and need sudo >= 1.9.10. Install them with:
 --
 With older sudo versions or sudo-rs (Ubuntu 25.10 and newer), which does
 not support regular expressions, run snapbtrex as root on the sending
-machine. On the receiving machine use --remote-helper: snapbtrex then runs
-its commands there via a helper script, which checks them, and which needs
-only one sudoers rule. --remote-helper-script prints the script and how to
-install it.
+machine and switch the receiving machine back to the original sudo.
 
 """
 
@@ -225,9 +222,6 @@ def _sorted_value(dirs):
 
 
 class Operations:
-    # --remote-helper: run privileged remote commands via this script
-    remote_helper = None
-
     def __init__(self, path):
         self.path = path
 
@@ -330,12 +324,6 @@ class Operations:
             )
         return total
 
-    def remote_sudo(self, *cmd):
-        """cmd run as root on the remote host, via sudo or the --remote-helper"""
-        if self.remote_helper:
-            return ("sudo", "-n", self.remote_helper, *cmd)
-        return ("sudo", *cmd)
-
     @staticmethod
     def ssh_args(receiver, ssh_port, *remote_cmd):
         """ssh command running remote_cmd on receiver, quoted for its shell"""
@@ -416,7 +404,7 @@ class Operations:
         self.pipe(
             ["sudo", "btrfs", "send", os.path.join(self.path, snap)],
             self.ssh_args(
-                receiver, ssh_port, *self.remote_sudo("btrfs", "receive", receiver_path)
+                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
             ),
             rate_limit,
         )
@@ -438,7 +426,7 @@ class Operations:
                 os.path.join(self.path, snap),
             ],
             self.ssh_args(
-                receiver, ssh_port, *self.remote_sudo("btrfs", "receive", receiver_path)
+                receiver, ssh_port, "sudo", "btrfs", "receive", receiver_path
             ),
             rate_limit,
         )
@@ -451,9 +439,11 @@ class Operations:
         args = self.ssh_args(
             receiver,
             ssh_port,
-            *self.remote_sudo(
-                "ln", "-sfn", os.path.join(receiver_path, snap), link_target
-            ),
+            "sudo",
+            "ln",
+            "-sfn",
+            os.path.join(receiver_path, snap),
+            link_target,
         )
         self.check_call(args)
 
@@ -464,9 +454,11 @@ class Operations:
         args = self.ssh_args(
             receiver,
             ssh_port,
-            *self.remote_sudo(
-                "btrfs", "subvolume", "delete", os.path.join(receiver_path, dir)
-            ),
+            "sudo",
+            "btrfs",
+            "subvolume",
+            "delete",
+            os.path.join(receiver_path, dir),
         )
         self.check_call(args)
         log.info(LOG_REMOTE + "deleted")

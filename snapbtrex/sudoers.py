@@ -157,16 +157,6 @@ def sender_rules(pa, user):
 
 def receiver_rules(pa, user):
     """Rules for the remote host, as (comment, rule) tuples"""
-    if pa.remote_helper:
-        from . import remotehelper
-
-        helper = remotehelper.check_helper_path(pa.remote_helper)
-        return [
-            (
-                "--remote-helper: create it with --remote-helper-script",
-                remotehelper.sudoers_rule(user, helper),
-            )
-        ]
     rules = [
         (
             "--remote-dir: receive snapshots",
@@ -226,8 +216,8 @@ def warnings(sudo):
         msg = (
             f"local sudo is sudo-rs {v}, which does not support regular "
             "expressions: these rules will not work here. Switch to the original "
-            "sudo (Ubuntu: update-alternatives --config sudo), run snapbtrex as "
-            "root, and use --remote-helper for the receiving host."
+            "sudo (Ubuntu: update-alternatives --config sudo) or run snapbtrex "
+            "as root."
         )
         return [msg]
     if version < MIN_SUDO_VERSION:
@@ -289,6 +279,4 @@ def generate(pa, argv, sudo=None):
                 remote_host,
             )
         )
-        if not pa.remote_helper:
-            out.append("# receiving host with sudo-rs: see --remote-helper\n")
     return "\n".join(out)
