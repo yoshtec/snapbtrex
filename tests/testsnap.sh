@@ -3,9 +3,14 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 LIMG="local.test.img"
-LMNT="btrfs.test.local"
-SUBVOLUME="./$LMNT/subvolume"
-SNAPSHOT="./$LMNT/.snapshot"
+LMNT="$PWD/btrfs.test.local"
+SUBVOLUME="$LMNT/subvolume"
+SNAPSHOT="$LMNT/.snapshot"
+SYNC="$LMNT/.sync"
+
+# as root, snapbtrex only reads a config that only root can change
+CONFIG_DIR=$(mktemp -d)
+CONFIG="$CONFIG_DIR/snapbtrex.toml"
 
 RESULT=0
 
@@ -38,13 +43,13 @@ setup_btrfs() {
 
   mkfs.btrfs $LIMG
 
-  mkdir $LMNT
+  mkdir "$LMNT"
 
-  mount -o loop $LIMG $LMNT
+  mount -o loop $LIMG "$LMNT"
 
   btrfs subvolume create "$SUBVOLUME"
   mkdir "$SNAPSHOT"
-  mkdir "$LMNT/.sync"
+  mkdir "$SYNC"
 
   touch "$SUBVOLUME/file.file"
   head -c 1M </dev/urandom >"$SUBVOLUME/randomfile.file"
@@ -52,54 +57,84 @@ setup_btrfs() {
 }
 
 cleanup_btrfs (){
-  umount $LMNT
-  rmdir $LMNT
-  rm $LIMG
+  umount "$LMNT"
+  rmdir "$LMNT"
+  rm -f $LIMG "$LMNT-current"
+}
+
+# the config for the next runs, with [snapshot.test] and the given lines
+config() {
+  {
+    echo "[snapshot.test]"
+    echo "subvolume = \"$SUBVOLUME\""
+    echo "dir = \"$SNAPSHOT\""
+    printf '%s\n' "$@"
+  } >"$CONFIG"
+  echo "config:"
+  cat "$CONFIG"
+}
+
+count() {
+  find "$1" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*-[0-9]*' | wc -l
 }
 
 
 test_local_sync(){
+  config "target_backups = 10" \
+    "[[snapshot.test.local]]" "dir = \"$SYNC\"" "keep = 5" "link = \"$LMNT-current\""
+  snapbtrex --config "$CONFIG" check
+  test_equal "$?" 0 "check"
+
+  snapbtrex --config "$CONFIG" run --dry-run --verbose
+  test_equal "$?" 0 "dry run"
+  test_equal "$(count "$SNAPSHOT")" 0 "dry run takes no snapshot"
+
   for i in {1..20}
   do
-    snapbtrex --path "$SNAPSHOT" --snap "$SUBVOLUME" --target-backups 10 --verbose --sync-target "./$LMNT/.sync/" --sync-keep 5
+    snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
   done
 
-  # should be 10 dirs in .snapshot
-  X=$(find $SNAPSHOT/* -maxdepth 0 -type d | wc -l)
-  test_equal "$X" 10 "Keep Snapshot "
+  test_equal "$(count "$SNAPSHOT")" 10 "Keep Snapshot"
+  test_equal "$(count "$SYNC")" 5 "Sync keep"
 
-  # and 5 dirs in sync
-  Y=$(find ./$LMNT/.sync/* -maxdepth 0 -type d | wc -l)
-  test_equal "$Y" 5 "Sync keep"
+  NEWEST="$SYNC/$(find "$SNAPSHOT" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | tail -1)"
+  if [ "$(readlink "$LMNT-current")" = "$NEWEST" ]
+  then
+    test_ok "$(readlink "$LMNT-current")" "$NEWEST" "link to the newest synced snapshot"
+  else
+    test_error "$(readlink "$LMNT-current")" "$NEWEST" "link to the newest synced snapshot"
+  fi
+  cmp "$SUBVOLUME/randomfile.file" "$LMNT-current/randomfile.file"
+  test_equal "$?" 0 "synced content"
 }
 
 test_local_latest(){
+  config "target_backups = 10" "keep_only_latest = true"
   for i in {1..5}
   do
-    snapbtrex --path "$SNAPSHOT" --snap "$SUBVOLUME" --target-backups 10 --keep-only-latest --verbose
+    snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
   done
 
-  FIRST=$(find $SNAPSHOT/* -maxdepth 0 -type d | sort)
+  FIRST=$(find "$SNAPSHOT"/* -maxdepth 0 -type d | sort)
   echo "First snapshots:"
   echo "$FIRST"
 
 
   for i in {1..10}
   do
-    snapbtrex --path "$SNAPSHOT" --snap "$SUBVOLUME" --target-backups 10 --keep-only-latest --verbose
+    snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i"
     sleep 1
   done
 
-  X=$(find $SNAPSHOT/* -maxdepth 0 -type d | wc -l)
-  test_equal "$X" 10 "Keep Snapshot "
+  test_equal "$(count "$SNAPSHOT")" 10 "Keep Snapshot"
 
   # should be 10 dirs in .snapshot
-  LAST=$(find $SNAPSHOT/* -maxdepth 0 -type d | sort)
+  LAST=$(find "$SNAPSHOT"/* -maxdepth 0 -type d | sort)
   echo "Last snapshots:"
   echo "$LAST"
 
@@ -108,15 +143,26 @@ test_local_latest(){
 }
 
 test_local_size(){
+  config 'target_freespace = "15M"' "keep_backups = 1"
   for i in {1..15}
   do
     head -c "${i}M" </dev/urandom >"$SUBVOLUME/randomfile.file"
     test_equal "$?" 0 "Run: $i adding bigger file"
-    snapbtrex --path "$SNAPSHOT" --snap "$SUBVOLUME" --verbose --target-freespace 15M --keep-backups 1
+    snapbtrex --config "$CONFIG" run --verbose
     test_equal "$?" 0 "Run: $i Snapshot"
-    show_size "./$LMNT/"
+    show_size "$LMNT/"
     sleep 1
   done
+}
+
+test_untrusted_config(){
+  # a config others can change is refused as root
+  config "target_backups = 10"
+  chmod o+w "$CONFIG"
+  snapbtrex --config "$CONFIG" run
+  test_equal "$?" 1 "refuses a world-writable config"
+  test_equal "$(count "$SNAPSHOT")" 0 "no snapshot with an untrusted config"
+  chmod o-w "$CONFIG"
 }
 
 show_size() {
@@ -154,5 +200,11 @@ setup_btrfs
 test_local_size
 cleanup_btrfs
 
+header "Test untrusted config"
+setup_btrfs
+test_untrusted_config
+cleanup_btrfs
+
+rm -rf "$CONFIG_DIR"
 exit $RESULT
 

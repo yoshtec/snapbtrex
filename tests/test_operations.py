@@ -87,6 +87,10 @@ class TestCleanup(unittest.TestCase):
         left = cleanup({**old, **new}, target_backups=3, max_age=30 * 86400)
         self.assertEqual(left, sorted(new))
 
+    def test_no_snapshots_is_fine(self):
+        self.assertEqual(cleanup({}, target_backups=2), [])
+        self.assertEqual(cleanup({}, target_freespace=1), [])
+
     def test_keep_backups_is_lower_bound(self):
         dirs = snapshots(10)
         left = cleanup(dirs, target_backups=2, keep_backups=5)

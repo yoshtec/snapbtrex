@@ -509,6 +509,10 @@ class Operations:
             dirs = sorted(self.listdir())
             dirs_len = len(dirs)
             if dirs_len <= 0:
+                if next_del is None:
+                    # nothing deleted yet: no snapshots, nothing to clean up
+                    self.log_local("no snapshots to clean up")
+                    break
                 raise RuntimeError("No more directories to clean")
             elif dirs == last_dirs:
                 raise RuntimeError(f"Could not delete last snapshot: {next_del}")
