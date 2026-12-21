@@ -10,7 +10,7 @@ readme = "README.md"
 license = "BSD-2-Clause"
 license-files = ["LICENSE"]
 authors = [{ name = "Yoshtec", email = "yoshtec@gmail.com" }]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 classifiers = [
     "Development Status :: 5 - Production/Stable",
     "Programming Language :: Python :: 3",
@@ -44,7 +44,7 @@ version = { attr = "snapbtrex.__version__" }
 # The rules are listed explicitly so that a new ruff version does not change them.
 [tool.ruff]
 line-length = 88
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.lint]
 select = [

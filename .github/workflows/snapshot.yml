@@ -13,7 +13,7 @@ jobs:
     strategy:
       matrix:
         # oldest supported version and the latest
-        python: ["3.10", "3.x"]
+        python: ["3.11", "3.x"]
 
     steps:
       - name: Checkout code
